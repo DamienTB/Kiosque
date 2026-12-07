@@ -36,3 +36,22 @@ cd scripts\articles; npm ci; node extract.mjs; cd ..\..   # (facultatif, demande
 - Il Post : bloque volontairement les lecteurs automatiques.
 - Avvenire : plus de flux RSS.
 - Les Échos : flux refusé (erreur 403/503).
+
+## Cercles (dossier `cercles/`)
+
+Une deuxième app, pour se souvenir de ce que racontent les proches.
+Une fois publiée, elle est à l'adresse du Kiosque suivie de `/cercles/`. Ajoute-la à l'écran d'accueil comme le Kiosque.
+
+- **Aujourd'hui** : anniversaires et événements des 7 prochains jours, à qui demander des nouvelles
+  (« comment s'est passée l'opération ? »), les gens pas vus depuis longtemps, et le soir « qu'as-tu appris ? ».
+  « Je vais voir… » : tape un prénom pour savoir de quoi lui parler.
+- **Nuage** : toi et ta conjointe au centre, tes groupes (travail, lycée…) en nuages au niveau 1,
+  leurs proches (conjoints, enfants…) au niveau 2. Pince pour zoomer, touche une personne pour sa fiche.
+- **Répertoire** : tout le monde par groupe, avec une fiche par personne (sujets à aborder, événements,
+  proches, ce que tu sais, journal).
+- **+** : noter vite une nouvelle, un sujet à aborder ou un événement daté.
+- **Réglages** : groupes, saisie rapide, rappels du matin et du soir ajoutés à l'agenda du téléphone (fichier .ics),
+  sauvegarde et restauration.
+
+Les données restent sur le téléphone (rien n'est envoyé, rien n'est dans ce dépôt public).
+Exporte une sauvegarde de temps en temps depuis les Réglages.
