@@ -372,3 +372,6 @@ form[data-form=entry] .seg { margin: 4px 0 2px; }
 .dup-acts { display: flex; gap: 6px; }
 .merge-who { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
 .merge-who + .merge-who { border-top: 1px solid var(--line); }
+.rank { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; }
+.rank .seg { flex: 1; }
+.rank .seg button { padding: 6px 4px; font-size: 13px; }

@@ -598,6 +598,7 @@ function personSheet() {
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     ${p.ring > 0 ? `<label class="seen-toggle"><input type="checkbox" data-action="seen" data-id="${p.id}" ${p.lastSeen === today() ? 'checked' : ''}><span>Je l'ai vu(e) aujourd'hui</span></label>` : ''}
+    <div class="rank"><span class="muted small">Rang</span><div class="seg">${[[0, 'Au centre'], [1, 'Niveau 1'], [2, 'Niveau 2']].map(([r, l]) => `<button type="button" data-action="rank" data-id="${p.id}" data-item="${r}" aria-pressed="${p.ring === r}">${l}</button>`).join('')}</div></div>
 
     <h3>De quoi parler</h3>
     <div class="card">${pointsHtml(talkingPoints(p))}</div>
@@ -1204,6 +1205,14 @@ const actions = {
   'select-mode': () => { selecting = selecting ? null : new Set(); renderPeople(); },
   'select-toggle': (id) => { selecting.has(id) ? selecting.delete(id) : selecting.add(id); renderPeople(); },
   'delete-selected': async () => { if (selecting.size && await deletePeople([...selecting])) { selecting = null; renderPeople(); } },
+  rank: (id, r) => {
+    const p = person(id), ring = +r;
+    if (!p || p.ring === ring) return;
+    const up = ring < p.ring;
+    p.ring = ring; save();
+    toast(ring === 0 ? `${p.name} est maintenant au centre`
+      : `${p.name} ${up ? 'monte' : 'passe'} au niveau ${ring}${up && ring === 1 && !p.groups.some(group) ? ' : ajoute-lui un groupe avec le crayon' : ''}`);
+  },
   'rel-swap': () => { relSwap = !relSwap; refreshSheet(); },
   merge: (a, b) => { merge = { a, b: b || null }; openSheet(mergeSheet); },
   'merge-name': (n) => { const i = sheetEl.querySelector('form[data-form=merge] input[name=name]'); if (i) i.value = n; },
