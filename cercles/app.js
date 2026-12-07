@@ -486,25 +486,27 @@ function personSheet() {
       <button class="icon-btn" data-action="edit" data-id="${p.id}" aria-label="Modifier"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    ${p.ring > 0 ? `<div class="row"><button class="btn small" data-action="seen" data-id="${p.id}">${p.lastSeen === today() ? "✓ Vu(e) aujourd'hui" : "Je l'ai vu(e) aujourd'hui"}</button>
-      <button class="btn small" data-action="capture" data-id="${p.id}">Noter ce que j'ai appris</button></div>` : ''}
+    ${p.ring > 0 ? `<label class="seen-toggle"><input type="checkbox" data-action="seen" data-id="${p.id}" ${p.lastSeen === today() ? 'checked' : ''}><span>Je l'ai vu(e) aujourd'hui</span></label>` : ''}
 
     <h3>De quoi parler</h3>
     <div class="card">${pointsHtml(talkingPoints(p))}</div>
 
-    <h3>À aborder la prochaine fois</h3>
+    <h3>Ajouter</h3>
+    <div class="card">${entryForm(p)}</div>
+
+    ${p.topics.length ? `<h3>À aborder la prochaine fois</h3>
     <div class="card">
       <ul class="items">${p.topics.map((t) => `<li><label class="check grow"><input type="checkbox" data-action="topic-toggle" data-id="${p.id}" data-item="${t.id}" ${t.done ? 'checked' : ''}><span style="${t.done ? 'text-decoration:line-through;color:var(--ink-3)' : ''}">${esc(t.text)}</span></label>
         <button class="x-btn" data-action="topic-del" data-id="${p.id}" data-item="${t.id}" aria-label="Supprimer">×</button></li>`).join('')}</ul>
-      <form data-form="topic" class="row" style="margin-top:8px"><input class="grow" type="text" name="text" placeholder="Ex. lui demander pour son déménagement" required><button class="btn small">Ajouter</button></form>
-    </div>
+      <p class="muted small" style="margin:6px 0 0">Coche quand c'est fait ; décoche si tu t'es trompé.</p>
+    </div>` : ''}
 
-    <h3>Événements à venir ou passés</h3>
+    ${p.events.length ? `<h3>Événements</h3>
     <div class="card">
-      <ul class="items">${[...p.events].sort((a, b) => a.date.localeCompare(b.date)).map((e) => `<li><div class="grow">${esc(e.text)}<div class="muted small">${fmtDay(e.date)} · ${rel(daysFrom(e.date))}${e.done ? ' · nouvelles prises ✓' : ''}</div></div>
+      <ul class="items">${[...p.events].sort((a, b) => a.date.localeCompare(b.date)).map((e) => `<li><div class="grow">${esc(e.text)}<div class="muted small">${fmtDay(e.date)} · ${rel(daysFrom(e.date))}</div>
+        ${daysFrom(e.date) < 0 ? `<label class="check small" style="margin-top:6px"><input type="checkbox" data-action="event-toggle" data-id="${p.id}" data-item="${e.id}" ${e.done ? 'checked' : ''}> J'ai pris des nouvelles</label>` : ''}</div>
         <button class="x-btn" data-action="event-del" data-id="${p.id}" data-item="${e.id}" aria-label="Supprimer">×</button></li>`).join('')}</ul>
-      <form data-form="event" class="row" style="margin-top:8px"><input type="date" name="date" required style="width:auto"><input class="grow" type="text" name="text" placeholder="Ex. entretien d'embauche, opération, vacances au Japon" required><button class="btn small">Ajouter</button></form>
-    </div>
+    </div>` : ''}
 
     <h3>Relations</h3>
     <div class="card">
@@ -523,13 +525,11 @@ function personSheet() {
     <textarea data-field="info" data-id="${p.id}" placeholder="Métier, passions, prénoms des enfants, ce qu'il/elle n'aime pas…">${esc(p.info)}</textarea>
     ${p.birthday ? `<p class="muted small">Anniversaire : ${esc(p.birthday)}</p>` : ''}
 
-    <h3>Journal</h3>
+    ${p.notes.length ? `<h3>Journal</h3>
     <div class="card">
-      <form data-form="note"><textarea name="text" placeholder="Ce qu'on t'a raconté…" required style="min-height:64px"></textarea>
-        <div class="row" style="margin-top:8px"><input type="date" name="date" value="${today()}" style="width:auto"><span class="grow"></span><button class="btn small primary">Noter</button></div></form>
-      <ul class="items" style="margin-top:10px">${p.notes.map((n) => `<li><div class="grow"><div class="note-date">${fmtDay(n.date)} · ${rel(daysFrom(n.date))}</div>${esc(n.text)}</div>
+      <ul class="items">${p.notes.map((n) => `<li><div class="grow"><div class="note-date">${fmtDay(n.date)} · ${rel(daysFrom(n.date))}</div>${esc(n.text)}</div>
         <button class="x-btn" data-action="note-del" data-id="${p.id}" data-item="${n.id}" aria-label="Supprimer">×</button></li>`).join('')}</ul>
-    </div>
+    </div>` : ''}
     <div class="row" style="margin-top:26px;justify-content:center"><button class="btn ghost danger" data-action="delete-person" data-id="${p.id}">Supprimer ${esc(p.name)}</button></div>`;
 }
 
@@ -539,6 +539,22 @@ function comboOptions(kind, q) {
   if (kind === 'rel') {
     const list = RELATIONS.map(([l]) => l).filter((l) => !nq || norm(l).includes(nq));
     return [{ head: 'Liens' }, ...list.map((l) => ({ value: l, label: l }))];
+  }
+  if (kind === 'who') {
+    const pool = state.people.filter((x) => !nq || norm(x.name).includes(nq));
+    const out = [];
+    if (q.trim() && !state.people.some((x) => norm(x.name) === nq)) out.push({ value: q.trim(), label: `+ Nouvelle personne : « ${q.trim()} »`, add: true });
+    const recent = pool.filter((x) => x.lastSeen && daysFrom(x.lastSeen) >= -7).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+    const used = new Set(recent.map((x) => x.id));
+    const sections = [['Vu(e)s ces derniers jours', recent]];
+    for (const g of state.groups) { const l = pool.filter((x) => !used.has(x.id) && x.ring === 1 && x.groups.includes(g.id)); l.forEach((x) => used.add(x.id)); sections.push([g.name, l]); }
+    sections.push(['Autres', pool.filter((x) => !used.has(x.id) && x.ring < 2)], ['Niveau 2', pool.filter((x) => !used.has(x.id) && x.ring === 2)]);
+    for (const [head, l] of sections) {
+      if (!l.length) continue;
+      out.push({ head });
+      (head.startsWith('Vu') ? l : l.sort((a, b) => a.name.localeCompare(b.name, 'fr'))).forEach((x) => out.push({ value: x.name, label: x.name, sub: subtitle(x), c: colorOf(x) }));
+    }
+    return out;
   }
   const p = person(sheetPerson);
   const linked = new Set(p ? relativesOf(p).map((r) => r.other.id) : []);
@@ -587,6 +603,7 @@ document.addEventListener('pointerdown', (e) => {
   const box = opt.closest('.combo'), input = box.querySelector('input');
   input.value = opt.dataset.value;
   box.querySelector('.combo-list').hidden = true;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
   const next = box.parentElement.querySelectorAll('.combo input');
   const i = [...next].indexOf(input);
   if (next[i + 1] && !next[i + 1].value) next[i + 1].focus(); else input.blur();
@@ -614,30 +631,57 @@ function editSheet() {
     </form>`;
 }
 
-/* ---------- noter (capture rapide) ---------- */
-let captureFor = null, captureKind = 'note';
+/* ---------- noter : un seul formulaire, le même dans « + » et dans chaque fiche ----------
+   Les trois sortes ne changent que le libellé et le champ date ; rien n'est effacé quand on passe de l'une à l'autre. */
+let captureFor = null;
+let entryKind = 'note';
+const KINDS = {
+  note: { tab: 'Nouvelle', label: "Ce qu'on t'a raconté", ph: 'Ex. Sa fille Léa entre en CP, elle stresse un peu.', date: 'Date de la nouvelle' },
+  topic: { tab: 'À aborder', label: 'Sujet à aborder la prochaine fois', ph: 'Ex. Lui demander comment se passe son déménagement.', date: '' },
+  event: { tab: 'Événement', label: "L'événement", ph: 'Ex. Opération du genou, permis de conduire, voyage au Japon.', date: "Date de l'événement" },
+};
+function entryForm(p) {
+  const k = KINDS[entryKind];
+  return `<form data-form="entry" data-kind="${entryKind}" ${p ? `data-id="${p.id}"` : ''}>
+    ${p ? '' : `<label class="field"><span>Qui ?</span><div class="combo" data-combo="who"><input type="text" name="who" value="${captureFor && person(captureFor) ? esc(person(captureFor).name) : ''}" placeholder="Choisir ou écrire un prénom" required autocomplete="off"><div class="combo-list" hidden></div></div></label>
+    <div id="cap-new" class="card" hidden style="box-shadow:none">
+      <div class="small muted" style="margin-bottom:6px">Nouvelle personne :</div>
+      <div class="row"><select name="ring" class="grow"><option value="1">Niveau 1 (je la connais)</option><option value="2">Niveau 2 (un proche de…)</option></select>
+        <select name="group" class="grow"><option value="">Sans groupe</option>${state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></div>
+    </div>`}
+    <div class="seg">${Object.entries(KINDS).map(([key, v]) => `<button type="button" data-action="entry-kind" data-id="${key}" aria-pressed="${entryKind === key}">${v.tab}</button>`).join('')}</div>
+    <label class="field"><span class="entry-label">${k.label}</span><textarea name="text" required placeholder="${esc(k.ph)}"></textarea></label>
+    <label class="field entry-date" ${k.date ? '' : 'hidden'}><span>${k.date}</span><input type="date" name="date" value="${entryKind === 'event' ? '' : today()}" ${entryKind === 'event' ? 'required' : ''}></label>
+    ${p ? '' : `<label class="check"><input type="checkbox" name="seen"> Je l'ai vu(e) aujourd'hui</label>`}
+    <div class="row" style="margin-top:14px">${p ? '<button class="btn primary">Ajouter</button>'
+      : '<button class="btn primary" name="again" value="0">Enregistrer</button><button class="btn" name="again" value="1">Enregistrer et noter autre chose</button>'}</div>
+  </form>`;
+}
+function setEntryKind(form, kind) {
+  entryKind = kind;
+  const k = KINDS[kind];
+  form.dataset.kind = kind;
+  form.querySelectorAll('[data-action=entry-kind]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.id === kind));
+  form.querySelector('.entry-label').textContent = k.label;
+  form.elements.text.placeholder = k.ph;
+  const box = form.querySelector('.entry-date'), d = form.elements.date;
+  box.hidden = !k.date;
+  if (k.date) box.querySelector('span').textContent = k.date;
+  d.required = kind === 'event';
+  // date du jour par défaut pour une nouvelle ; à choisir pour un événement (sauf si on l'a déjà saisie)
+  if (!d.dataset.touched) d.value = kind === 'note' ? today() : '';
+}
 function captureSheet() {
-  const p = captureFor && person(captureFor);
-  const names = state.people.filter((x) => x.ring > 0).map((x) => `<option value="${esc(x.name)}">`).join('');
   return `
-    <div class="sheet-head"><div class="grow"><h1>Qu'as-tu appris ?</h1><div class="sub">Une nouvelle, un projet, un souci, un prénom… <a href="#" data-action="dictate">ou raconte tout d'un coup</a></div></div>
+    <div class="sheet-head"><div class="grow"><h1>Qu'as-tu appris ?</h1><div class="sub">Une nouvelle, un sujet à aborder ou un événement daté. <a href="#" data-action="dictate">Ou raconte tout d'un coup</a></div></div>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-    <form data-form="capture">
-      <label class="field"><span>Qui ?</span><input type="text" name="who" list="cap-names" value="${p ? esc(p.name) : ''}" placeholder="Prénom" required autocomplete="off"><datalist id="cap-names">${names}</datalist></label>
-      <div id="cap-new" class="card" hidden style="box-shadow:none">
-        <div class="small muted" style="margin-bottom:6px">Nouvelle personne :</div>
-        <div class="row"><select name="ring" class="grow"><option value="1">Niveau 1 (je la connais)</option><option value="2">Niveau 2 (un proche de…)</option></select>
-          <select name="group" class="grow"><option value="">Sans groupe</option>${state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></div>
-      </div>
-      <div class="seg" style="margin:12px 0">
-        ${[['note', 'Une nouvelle'], ['topic', 'À aborder'], ['event', 'Un événement']].map(([k, l]) => `<button type="button" data-action="cap-kind" data-id="${k}" aria-pressed="${captureKind === k}">${l}</button>`).join('')}
-      </div>
-      <label class="field"><span>${captureKind === 'event' ? 'Quoi ? (ex. « passe son permis », « part au Japon »)' : captureKind === 'topic' ? 'Sujet à aborder la prochaine fois' : 'Ce qu\'on t\'a raconté'}</span>
-        <textarea name="text" required placeholder="${captureKind === 'note' ? 'Ex. Sa fille Léa entre en CP, elle stresse un peu.' : ''}"></textarea></label>
-      ${captureKind === 'event' ? `<label class="field"><span>Quand ?</span><input type="date" name="date" required></label>` : ''}
-      <label class="check"><input type="checkbox" name="seen" ${captureKind === 'note' ? 'checked' : ''}> Je l'ai vu(e) aujourd'hui</label>
-      <div class="row" style="margin-top:16px"><button class="btn primary" name="again" value="0">Enregistrer</button><button class="btn" name="again" value="1">Enregistrer et noter autre chose</button></div>
-    </form>`;
+    ${entryForm(null)}`;
+}
+// « vu(e) aujourd'hui » se coche et se décoche : on garde la date d'avant pour pouvoir revenir en arrière
+function setSeen(p, on) {
+  const t = today();
+  if (on && p.lastSeen !== t) { p.prevSeen = p.lastSeen || ''; p.lastSeen = t; }
+  if (!on && p.lastSeen === t) { p.lastSeen = p.prevSeen || ''; delete p.prevSeen; }
 }
 
 /* ---------- raconter : dictée, puis Claude range tout ---------- */
@@ -741,7 +785,7 @@ function applyChange(c) {
   if (c.type === 'topic' && text) p.topics.push({ id: uid(), text, done: false, created: today() });
   if (c.type === 'event' && text) { if (c.date) p.events.push({ id: uid(), date: c.date, text, done: false }); else addNote(p, text, today()); }
   if (c.type === 'birthday' && parseBirthday(c.birthday)) p.birthday = c.birthday;
-  if (c.type === 'seen') { const dt = c.date || today(); if (!p.lastSeen || dt > p.lastSeen) p.lastSeen = dt; }
+  if (c.type === 'seen') { const dt = c.date || today(); if (dt === today()) setSeen(p, true); else if (!p.lastSeen || dt > p.lastSeen) p.lastSeen = dt; }
   if (c.type === 'info' && text) p.info = p.info ? `${p.info}\n${text}` : text;
 }
 function applySelected() {
@@ -910,7 +954,17 @@ function refreshSheet() {
   if (!sheetRender || sheetEl.hidden) return;
   if (sheetRender === dictSheet && dict) { const t = sheetEl.querySelector('#dict-text'); if (t) dict.text = t.value; }
   const top = sheetEl.scrollTop;
+  const old = sheetEl.querySelector('form[data-form=entry]');
+  const keep = old && { kind: old.dataset.kind, seenTouched: old.dataset.seenTouched, dateTouched: old.elements.date.dataset.touched,
+    v: [...old.elements].filter((x) => x.name).map((x) => [x.name, x.type === 'checkbox' ? x.checked : x.value]) };
   sheetEl.innerHTML = sheetRender();
+  const nf = sheetEl.querySelector('form[data-form=entry]');
+  if (keep && nf && keep.v.some(([n, v]) => n === 'text' && v)) {
+    setEntryKind(nf, keep.kind);
+    keep.v.forEach(([n, v]) => { const x = nf.elements[n]; if (x && !x.length) { if (x.type === 'checkbox') x.checked = v; else x.value = v; } });
+    if (keep.seenTouched) nf.dataset.seenTouched = keep.seenTouched;
+    if (keep.dateTouched) nf.elements.date.dataset.touched = keep.dateTouched;
+  }
   sheetEl.scrollTop = top;
 }
 function closeSheet() {
@@ -968,17 +1022,16 @@ const actions = {
   back: () => (sheetPerson && person(sheetPerson) ? openPerson(sheetPerson) : closeSheet()),
   settings: () => openSheet(settingsSheet),
   'quick-import': () => openSheet(() => quickSheet(false)),
-  capture: (id) => { captureFor = id || null; captureKind = 'note'; openSheet(captureSheet); },
-  'cap-kind': (k) => {
-    const f = sheetEl.querySelector('form[data-form=capture]');
-    const who = f.who.value, text = f.text.value;
-    captureKind = k; refreshSheet();
-    const g = sheetEl.querySelector('form[data-form=capture]');
-    g.who.value = who; g.text.value = text; updateCaptureNew();
-  },
+  capture: (id) => { captureFor = id || null; entryKind = 'note'; openSheet(captureSheet); syncSeen(sheetEl.querySelector('form[data-form=entry]')); },
+  'entry-kind': (k, _, el) => setEntryKind(el.closest('form'), k),
   'new-person': () => { editId = null; openSheet(editSheet); },
   edit: (id) => { editId = id; openSheet(editSheet); },
-  seen: (id) => { const p = person(id); p.lastSeen = today(); save(); toast(`${p.name} : vu(e) aujourd'hui`); },
+  seen: (id) => {
+    const p = person(id), on = p.lastSeen !== today();
+    setSeen(p, on); save();
+    toast(on ? `${p.name} : vu(e) aujourd'hui` : `${p.name} : annulé`);
+  },
+  'event-toggle': (id, item) => { const e = person(id).events.find((x) => x.id === item); e.done = !e.done; save(); },
   'topic-toggle': (id, item) => { const t = person(id).topics.find((x) => x.id === item); t.done = !t.done; save(); },
   'topic-del': (id, item) => { const p = person(id); p.topics = p.topics.filter((x) => x.id !== item); save(); },
   'event-done': (id, item) => { const e = person(id).events.find((x) => x.id === item); e.done = true; save(); toast('Noté, nouvelles prises'); },
@@ -1033,7 +1086,7 @@ document.addEventListener('click', (e) => {
   const fn = actions[a.dataset.action];
   if (!fn) return;
   if (a.tagName === 'A' || a.tagName === 'BUTTON') e.preventDefault();
-  fn(a.dataset.id, a.dataset.item);
+  fn(a.dataset.id, a.dataset.item, a);
 });
 
 document.addEventListener('submit', (e) => {
@@ -1043,9 +1096,6 @@ document.addEventListener('submit', (e) => {
   const kind = f.dataset.form;
   const p = person(sheetPerson);
   const val = (n) => (f.elements[n] ? f.elements[n].value.trim() : '');
-  if (kind === 'topic') { p.topics.push({ id: uid(), text: val('text'), done: false, created: today() }); save(); focusField('topic'); }
-  if (kind === 'event') { p.events.push({ id: uid(), date: val('date'), text: val('text'), done: false }); save(); }
-  if (kind === 'note') { addNote(p, val('text'), val('date') || today()); save(); }
   if (kind === 'relative') {
     const label = val('label').toLowerCase().replace(/^(le |la |l'|son |sa )/, ''), name = val('name');
     if (!label) { toast('Choisis ou écris le lien (femme, fils, ami…)'); return; }
@@ -1069,23 +1119,32 @@ document.addEventListener('submit', (e) => {
     else { const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; editId = np.id; }
     sheetPerson = editId; save(); openPerson(editId);
   }
-  if (kind === 'capture') {
-    const who = val('who');
-    let q = findByName(who);
+  if (kind === 'entry') {
+    const fixed = f.dataset.id && person(f.dataset.id);
+    const k = f.dataset.kind || 'note', text = val('text'), date = val('date');
+    if (!text) return;
+    if (k === 'event' && !date) { toast("Indique la date de l'événement"); f.elements.date.focus(); return; }
+    let q = fixed;
     if (!q) {
-      const ring = +val('ring') || 1, g = val('group');
-      q = newPerson(who, ring, g ? [g] : []);
+      const who = val('who');
+      if (!who) { toast('Choisis la personne'); return; }
+      q = findByName(who) || newPerson(who, +val('ring') || 1, val('group') ? [val('group')] : []);
     }
-    const text = val('text');
-    if (captureKind === 'note') addNote(q, text, today());
-    if (captureKind === 'topic') q.topics.push({ id: uid(), text, done: false, created: today() });
-    if (captureKind === 'event') q.events.push({ id: uid(), date: val('date'), text, done: false });
-    if (f.elements.seen.checked) { q.lastSeen = today(); const h = hubOf(q); if (h !== q) h.lastSeen = today(); }
+    if (k === 'note') addNote(q, text, date || today());
+    if (k === 'topic') q.topics.push({ id: uid(), text, done: false, created: today() });
+    if (k === 'event') q.events.push({ id: uid(), date, text, done: false });
+    if (f.elements.seen) setSeen(q, f.elements.seen.checked);
     const again = e.submitter && e.submitter.value === '1';
+    if (fixed) { f.reset(); delete f.elements.date.dataset.touched; }   // sinon le texte resterait après le rafraîchissement
     save();
-    toast(`Noté pour ${q.name}`);
-    if (again) { captureFor = null; refreshSheet(); sheetEl.querySelector('input[name=who]').focus(); }
-    else { sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true; }
+    toast(`Enregistré pour ${q.name}`);
+    if (fixed) { /* la fiche se redessine avec un formulaire vide */ }
+    else if (again) {
+      captureFor = null;
+      f.reset(); delete f.elements.date.dataset.touched; delete f.dataset.seenTouched;
+      setEntryKind(f, entryKind); updateCaptureNew();
+      f.elements.who.focus();
+    } else { sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true; }
   }
   if (kind === 'quick') {
     const n = quickImport(f.elements.text.value);
@@ -1098,7 +1157,6 @@ function addNote(p, text, date) {
   p.notes.push({ id: uid(), date, text });
   p.notes.sort((a, b) => b.date.localeCompare(a.date));
 }
-function focusField(form) { sheetEl.querySelector(`form[data-form=${form}] input[name=text]`)?.focus(); }
 
 document.addEventListener('change', (e) => {
   const t = e.target;
@@ -1122,12 +1180,21 @@ document.addEventListener('change', (e) => {
 });
 
 function updateCaptureNew() {
-  const f = sheetEl.querySelector('form[data-form=capture]');
+  const f = sheetEl.querySelector('form[data-form=entry]:not([data-id])');
   if (!f) return;
   const v = f.who.value.trim();
   sheetEl.querySelector('#cap-new').hidden = !v || !!findByName(v);
+  syncSeen(f);
+}
+function syncSeen(f) {
+  if (!f || !f.elements.seen || f.dataset.seenTouched) return;
+  const q = f.elements.who && findByName(f.elements.who.value.trim());
+  f.elements.seen.checked = !!(q && q.lastSeen === today());
 }
 document.addEventListener('change', (e) => {
+  if (e.target.name === 'seen') e.target.form.dataset.seenTouched = '1';
+  if (e.target.name === 'date' && e.target.form) e.target.dataset.touched = '1';
+  if (e.target.name === 'who') updateCaptureNew();
   const i = e.target.dataset && e.target.dataset.change;
   if (i != null && dict && dict.items) dict.items[+i].off = !e.target.checked;
 });
