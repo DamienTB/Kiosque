@@ -92,6 +92,12 @@ export function computeLayout(state) {
         n.x += (tx - n.x) * 0.08 * alpha; n.y += (ty - n.y) * 0.08 * alpha;
       }
     }
+    for (const l of state.links) {
+      const A = nodes.get(l.from), B = nodes.get(l.to);
+      if (!A || !B || A.p.ring !== 1 || B.p.ring !== 1) continue;
+      const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1, k = (d - 90) / d * 0.03 * alpha;
+      A.x += dx * k; A.y += dy * k; B.x -= dx * k; B.y -= dy * k;
+    }
     for (let i = 0; i < list.length; i++) {
       for (let k = i + 1; k < list.length; k++) {
         const A = list[i], B = list[k];
@@ -267,7 +273,7 @@ export function createCloud(container, { onSelect, onClear }) {
     if (!selected) return;
     neighbors.add(selected);
     for (const e of edges) {
-      if (e.kind === 'me') continue;
+      if (e.kind === 'me' && nodes.get(selected)?.ring !== 0) continue;   // depuis le centre, on voit tout le niveau 1
       if (e.a === selected) neighbors.add(e.b);
       if (e.b === selected) neighbors.add(e.a);
     }
@@ -297,7 +303,8 @@ export function createCloud(container, { onSelect, onClear }) {
       cam.oyGoal = -H * .2;
     } else if (focusGroup) {
       cam.oyGoal = 0;
-      fitPoints([...nodes.values()].filter((n) => visible(n) && n.ring > 0), 50);
+      fitPoints([...nodes.values()].filter((n) => visible(n) && n.ring > 0), 50, .7);
+      goal.k = Math.min(goal.k, 1.1);
     } else {
       cam.oyGoal = 0;
       fitPoints([...nodes.values()], 34);
@@ -410,7 +417,8 @@ export function createCloud(container, { onSelect, onClear }) {
     }
     ctx.globalCompositeOperation = 'source-over';
 
-    // liens
+    // liens (les étiquettes « femme », « fils »… sont posées après les personnes, pour rester lisibles)
+    const pills = [];
     for (const e of edges) {
       const A = nodes.get(e.a), B = nodes.get(e.b), PA = P.get(e.a), PB = P.get(e.b);
       const hot = selected && (e.a === selected || e.b === selected) && e.kind !== 'me';
@@ -418,11 +426,10 @@ export function createCloud(container, { onSelect, onClear }) {
       let rgb = theme.inkRgb, w = 1;
       if (e.kind === 'me') { alpha *= theme.dark ? .1 : .12; }
       else if (e.kind === 'group') { rgb = e.rgb || rgb; alpha *= theme.dark ? .35 : .4; }
-      else { rgb = B.ring === 2 ? B.rgb : A.ring === 2 ? A.rgb : theme.inkRgb; alpha *= .6; w = 1.4; }
+      else { rgb = B.ring === 2 ? B.rgb : A.ring === 2 ? A.rgb : mix(A.rgb, B.rgb, .5); alpha *= .85; w = 2.2; }
       if (hot) { alpha = .95; w = 2.2; rgb = A.id === selected ? B.rgb : A.rgb; }
       ctx.strokeStyle = rgba(rgb, alpha);
       ctx.lineWidth = w * Math.min(PA.f, PB.f) * Math.max(.7, cam.k);
-      if (e.kind === 'link' && !hot && A.ring < 2 && B.ring < 2) ctx.setLineDash([4, 5]);
       ctx.beginPath(); ctx.moveTo(PA.sx, PA.sy); ctx.lineTo(PB.sx, PB.sy); ctx.stroke();
       ctx.setLineDash([]);
       if (hot) {
@@ -432,9 +439,7 @@ export function createCloud(container, { onSelect, onClear }) {
         ctx.fillStyle = rgba(rgb, .9);
         ctx.beginPath(); ctx.arc(lerp(from.sx, to.sx, u), lerp(from.sy, to.sy, u), 2.6, 0, 7); ctx.fill();
       }
-      if (e.label && (hot || (!selected && cam.k > 1.05)) && alpha > .2) {
-        label(e.label, (PA.sx + PB.sx) / 2, (PA.sy + PB.sy) / 2 - 7, { size: 10, color: theme.ink2, alpha: Math.min(1, alpha + .2) });
-      }
+      if (e.label) pills.push({ text: e.label, x: (PA.sx + PB.sx) / 2, y: (PA.sy + PB.sy) / 2, rgb, alpha: hot ? 1 : Math.min(A.a, B.a) });
     }
 
     // personnes, des plus lointaines aux plus proches
@@ -480,6 +485,19 @@ export function createCloud(container, { onSelect, onClear }) {
       if (showName && a > .2) {
         label(n.p.name, Q.sx, Q.sy + r + 10, { size: n.ring === 0 ? 13 : n.ring === 1 ? 12 : 10.5, weight: n.ring === 0 || isSel ? 700 : 500, color: n.ring === 2 ? theme.ink2 : theme.ink, alpha: a });
       }
+    }
+
+    for (const pl of pills) {
+      if (pl.alpha < .3) continue;
+      ctx.font = '700 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      const w = ctx.measureText(pl.text).width + 12, h = 17;
+      ctx.globalAlpha = pl.alpha;
+      ctx.fillStyle = theme.dark ? 'rgba(20,26,48,.92)' : 'rgba(255,255,255,.95)';
+      ctx.strokeStyle = rgba(pl.rgb, .9); ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(pl.x - w / 2, pl.y - h / 2, w, h, 8.5) : ctx.rect(pl.x - w / 2, pl.y - h / 2, w, h);
+      ctx.fill(); ctx.stroke();
+      ctx.globalAlpha = 1;
+      label(pl.text, pl.x, pl.y + .5, { size: 10.5, weight: 700, color: rgba(mix(pl.rgb, theme.inkRgb, theme.dark ? .1 : .35), 1), halo: false, alpha: pl.alpha });
     }
 
     // noms des groupes, au-dessus de leur nuage

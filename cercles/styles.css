@@ -322,3 +322,31 @@ body.on-cloud .toast { bottom: calc(var(--tabbar-h) + 200px + env(safe-area-inse
 .ask-card p { margin: 0 0 16px; line-height: 1.45; font-size: 16px; }
 .btn[disabled] { opacity: .55; cursor: default; }
 .inbox { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+
+/* ---------- relations ---------- */
+.rel-sub { color: var(--ink-2); margin-top: 4px; }
+.rel-lines { margin-top: 10px; display: grid; gap: 6px; }
+.rel-line { display: flex; align-items: baseline; gap: 8px; line-height: 1.4; }
+.rel-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); transform: translateY(-1px); }
+.rel-name { color: inherit; font-weight: 700; text-decoration: none; border-bottom: 2px solid color-mix(in srgb, var(--c) 55%, transparent); }
+.rel-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.rel-form .combo { flex: 1 1 140px; }
+
+/* ---------- liste déroulante avec saisie libre ---------- */
+.combo { position: relative; }
+.combo-list {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); min-width: 220px;
+  max-height: 260px; overflow-y: auto; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: var(--shadow-lg); padding: 4px;
+}
+.combo-head { font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: var(--ink-3); padding: 8px 10px 4px; }
+.combo-opt { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 9px 10px; border-radius: 10px; cursor: pointer; font-size: 15px; }
+.combo-opt:hover, .combo-opt:focus { background: var(--surface-2); }
+.combo-opt small { margin-left: auto; color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+.combo-opt .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.combo-opt.add { color: var(--accent); font-weight: 650; }
+
+/* ---------- sélection pour supprimer ---------- */
+.select-bar { position: sticky; top: calc(116px + env(safe-area-inset-top)); z-index: 3; margin: 4px 0 8px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+.person-row .sel { width: 20px; height: 20px; accent-color: #e5484d; flex: none; pointer-events: none; }
+.btn.danger-fill { background: #e5484d; border-color: #e5484d; color: #fff; }

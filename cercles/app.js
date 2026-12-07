@@ -159,18 +159,41 @@ function birthdayIn(p) {
 
 /* ---------- relations ---------- */
 // un lien {from, to, label} se lit : « to est le/la <label> de from »
+// liens proposés dans la liste (on peut toujours en écrire un autre) ; f = nom féminin (la / sa)
+const RELATIONS = [
+  ['femme', 'f'], ['mari', 'm'], ['compagne', 'f'], ['compagnon', 'm'], ['copine', 'f'], ['copain', 'm'], ['conjoint·e', 'm'],
+  ['fille', 'f'], ['fils', 'm'], ['enfant', 'm'], ['mère', 'f'], ['père', 'm'], ['sœur', 'f'], ['frère', 'm'],
+  ['belle-sœur', 'f'], ['beau-frère', 'm'], ['belle-mère', 'f'], ['beau-père', 'm'], ['grand-mère', 'f'], ['grand-père', 'm'],
+  ['petite-fille', 'f'], ['petit-fils', 'm'], ['tante', 'f'], ['oncle', 'm'], ['cousine', 'f'], ['cousin', 'm'], ['nièce', 'f'], ['neveu', 'm'],
+  ['amie', 'f'], ['ami', 'm'], ['meilleure amie', 'f'], ['meilleur ami', 'm'], ['collègue', 'm'], ['cheffe', 'f'], ['chef', 'm'],
+  ['colocataire', 'm'], ['voisine', 'f'], ['voisin', 'm'], ['ex', 'm'],
+];
+const relGender = (label) => (RELATIONS.find(([l]) => l === norm(label).replace('soeur', 'sœur')) || [])[1];
+const vowel = (w) => /^[aeiouyhàâäéèêëîïôöûüœ]/i.test(w);
+const theRel = (label) => (vowel(label) ? `l'${label}` : relGender(label) === 'f' ? `la ${label}` : `le ${label}`);
+const hisRel = (label) => (vowel(label) || relGender(label) !== 'f' ? `son ${label}` : `sa ${label}`);
+/* un lien {from, to, label} se lit « to est le/la <label> de from » : on ne le dit qu'une fois,
+   il apparaît sur les deux fiches */
 function relativesOf(p) {
   return state.links.flatMap((l) => {
-    if (l.from === p.id && person(l.to)) return [{ link: l, other: person(l.to), text: l.label ? cap(l.label) : 'Lien' }];
-    if (l.to === p.id && person(l.from)) return [{ link: l, other: person(l.from), text: l.label ? `${cap(p.name)} est ${l.label} ${de(person(l.from).name)}` : 'Lien', reverse: true }];
+    const label = l.label || 'proche';
+    if (l.from === p.id && person(l.to)) {
+      const o = person(l.to);
+      return [{ link: l, other: o, short: `${o.name} (${hisRel(label)})`, sentence: `${o.name} est ${theRel(label)} ${de(p.name)}` }];
+    }
+    if (l.to === p.id && person(l.from)) {
+      const o = person(l.from);
+      return [{ link: l, other: o, reverse: true, short: `${cap(label)} ${de(o.name)}`, sentence: `${p.name} est ${theRel(label)} ${de(o.name)}` }];
+    }
     return [];
   });
 }
+const relationLine = (p) => relativesOf(p).map((r) => r.short).join(' · ');
 function subtitle(p) {
   if (p.ring === 0) return 'Au centre';
   if (p.ring === 2) {
     const l = state.links.find((x) => x.to === p.id && person(x.from) && person(x.from).ring < 2);
-    if (l) return `${cap(l.label || 'proche')} ${de(person(l.from).name)}`;
+    if (l) return `${cap(l.label || 'proche')} ${de(person(l.from).name)}`;  // ex. « Femme de Benjamin »
     const l2 = state.links.find((x) => x.from === p.id && person(x.to) && person(x.to).ring < 2);
     if (l2) return `Proche ${de(person(l2.to).name)}`;
     return 'Niveau 2';
@@ -211,7 +234,7 @@ function talkingPoints(p) {
   for (const r of relativesOf(p)) {
     if (r.other.ring < 2) continue;
     const n = r.other.notes[0];
-    out.push({ tag: 'Ses proches', c: '#2f7d5b', text: `Comment va ${r.other.name}${r.reverse ? '' : ` (${r.text.toLowerCase()})`} ?`, sub: n ? `${fmtDay(n.date)} : ${n.text}` : '' });
+    out.push({ tag: 'Ses proches', c: '#2f7d5b', text: `Comment va ${r.other.name}${r.reverse ? '' : ` (${hisRel(r.link.label || 'proche')})`} ?`, sub: n ? `${fmtDay(n.date)} : ${n.text}` : '' });
   }
   const last = p.notes[0];
   if (last) out.push({ tag: 'La dernière fois', c: '#5d574c', text: last.text, when: fmtDay(last.date) });
@@ -330,15 +353,38 @@ function renderMeetResults(q) {
     </div>`).join('') || '<p class="empty">Personne de ce nom. <a href="#" data-action="capture">L\'ajouter ?</a></p>';
 }
 
+/* ---------- suppression ---------- */
+// supprime des personnes, leurs liens, et les proches de niveau 2 qui n'étaient rattachés qu'à elles
+async function deletePeople(ids) {
+  const gone = new Set(ids);
+  const orphans = state.people.filter((q) => q.ring === 2 && !gone.has(q.id) && relativesOf(q).length && relativesOf(q).every((r) => gone.has(r.other.id)));
+  const names = ids.map((id) => person(id)?.name).filter(Boolean);
+  const msg = `Supprimer ${names.length > 3 ? `${names.length} personnes` : names.join(', ')} et tout ce que tu as noté ?`
+    + (orphans.length === 1 ? ` ${orphans[0].name}, qui n'était lié(e) qu'à ${names.length > 1 ? 'elles' : 'cette personne'}, sera aussi supprimé(e).`
+      : orphans.length ? ` Leurs proches ${orphans.map((q) => q.name).join(', ')}, liés à elles seules, seront aussi supprimés.` : '');
+  if (!await ask(msg, 'Supprimer')) return false;
+  orphans.forEach((q) => gone.add(q.id));
+  state.people = state.people.filter((x) => !gone.has(x.id));
+  state.links = state.links.filter((l) => !gone.has(l.from) && !gone.has(l.to));
+  if (cloudSel && gone.has(cloudSel)) { cloudSel = null; trail = []; }
+  save();
+  toast(gone.size > 1 ? `${gone.size} personnes supprimées` : `${names[0]} supprimé(e)`);
+  return true;
+}
+
 /* ---------- répertoire ---------- */
 let peopleQuery = '';
+let selecting = null;   // mode « supprimer des personnes » : ensemble des ids cochés
 function renderPeople() {
   const q = norm(peopleQuery);
   const match = (p) => !q || norm(p.name).includes(q) || norm(p.info || '').includes(q);
   const row = (p) => {
     const n = talkingPoints(p).filter((t) => t.tag !== 'Ses proches' && t.tag !== 'La dernière fois').length;
+    const sub = [subtitle(p), p.ring !== 2 ? relationLine(p) : ''].filter(Boolean).join(' · ');
+    if (selecting) return `<div class="person-row" data-action="select-toggle" data-id="${p.id}"><input type="checkbox" class="sel" ${selecting.has(p.id) ? 'checked' : ''} tabindex="-1">${avatar(p).replace('data-action="open"', '')}
+      <div class="grow"><div>${esc(p.name)}</div><div class="sub">${esc(sub)}</div></div></div>`;
     return `<div class="person-row" data-action="open" data-id="${p.id}">${avatar(p)}
-      <div class="grow"><div>${esc(p.name)}</div><div class="sub">${esc(subtitle(p))}${p.lastSeen ? ` · vu(e) ${rel(daysFrom(p.lastSeen))}` : ''}</div></div>
+      <div class="grow"><div>${esc(p.name)}</div><div class="sub">${esc(sub)}${p.lastSeen ? ` · vu(e) ${rel(daysFrom(p.lastSeen))}` : ''}</div></div>
       ${n ? `<span class="badge">${n}</span>` : ''}</div>`;
   };
   const sections = [];
@@ -355,8 +401,10 @@ function renderPeople() {
 
   document.getElementById('view-people').innerHTML = `
     <div class="search"><input type="search" id="people-search" placeholder="Chercher un prénom, un mot…" value="${esc(peopleQuery)}"></div>
-    <div class="row" style="margin:4px 0 8px"><button class="btn" data-action="new-person">Ajouter une personne</button>
-      <button class="btn ghost" data-action="quick-import">Saisie rapide</button></div>
+    ${selecting ? `<div class="row select-bar"><span class="grow"><b>${selecting.size}</b> sélectionnée${selecting.size > 1 ? 's' : ''}</span>
+        <button class="btn small ghost" data-action="select-mode">Annuler</button><button class="btn small danger-fill" data-action="delete-selected" ${selecting.size ? '' : 'disabled'}>Supprimer</button></div>`
+      : `<div class="row" style="margin:4px 0 8px"><button class="btn" data-action="new-person">Ajouter une personne</button>
+      <button class="btn ghost" data-action="quick-import">Saisie rapide</button><span class="grow"></span><button class="btn ghost danger small" data-action="select-mode">Supprimer…</button></div>`}
     ${sections.map(([title, list, c]) => `<h2 class="section"><span>${c ? `<span class="gdot" style="--c:${c}"></span>` : ''}${esc(title)}</span><small>${list.length}</small></h2>
       <div class="card" style="padding:4px 14px">${list.sort((a, b) => a.name.localeCompare(b.name, 'fr')).map(row).join('')}</div>`).join('')
       || '<p class="empty">Personne pour l\'instant.</p>'}`;
@@ -380,13 +428,6 @@ function renderCloud() {
   renderFocusCard();
   cloudDirty = false;
 }
-// voisins d'une personne dans le nuage : ses proches, puis ses collègues / amis du même groupe
-function neighborsOf(p) {
-  const out = relativesOf(p).map((r) => r.other);
-  if (p.ring === 1) out.push(...state.people.filter((q) => q.id !== p.id && q.ring === 1 && q.groups.some((g) => p.groups.includes(g))));
-  if (p.ring === 0) out.push(...state.people.filter((q) => q.id !== p.id && q.ring < 2));
-  return [...new Map(out.map((q) => [q.id, q])).values()];
-}
 function hop(id) {
   if (!person(id)) return;
   if (cloudSel && cloudSel !== id) trail.push(cloudSel);
@@ -406,7 +447,7 @@ function renderFocusCard() {
   const p = cloudSel && person(cloudSel);
   if (!p) { box.hidden = true; return; }
   const pts = talkingPoints(p).slice(0, 3);
-  const nb = neighborsOf(p);
+  const rels = relativesOf(p);
   box.hidden = false;
   box.innerHTML = `
     ${trail.length ? `<div class="trail"><button data-action="trail-back">‹ Retour</button>${trail.map((id) => person(id)).filter(Boolean).map((q) => `<button data-action="hop" data-id="${q.id}">${esc(q.name)}</button>›`).join('')}<b>${esc(p.name)}</b></div>` : ''}
@@ -416,23 +457,32 @@ function renderFocusCard() {
       <button class="icon-btn" data-action="unfocus" aria-label="Fermer" style="width:34px;height:34px;border-radius:12px"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     ${p.ring > 0 && pts.length ? `<div style="margin-top:10px">${pointsHtml(pts)}</div>` : ''}
-    ${nb.length ? `<div class="hop">${nb.map((q) => `<button class="chip" style="--c:${colorOf(q)}" data-action="hop" data-id="${q.id}"><span class="dot"></span>${esc(q.name)}</button>`).join('')}</div>` : ''}`;
+    ${rels.length ? `<div class="rel-lines">${rels.map((r) => relSentenceHtml(r, p, 'hop')).join('')}</div>` : ''}`;
 }
 
 /* ---------- fiche d'une personne ---------- */
 let sheetPerson = null;
 function openPerson(id) {
+  if (sheetPerson !== id) relSwap = false;
   sheetPerson = id;
   openSheet(personSheet);
 }
+// « Marion est la femme de Benjamin », chaque prénom ouvre sa fiche (ou y fait voler la caméra)
+function relSentenceHtml(r, p, act = 'open') {
+  const label = r.link.label || 'proche';
+  const who = (q) => (q.id === p.id ? `<b>${esc(q.name)}</b>` : `<a href="#" class="rel-name" data-action="${act}" data-id="${q.id}" style="--c:${colorOf(q)}">${esc(q.name)}</a>`);
+  const subject = r.reverse ? p : r.other, of = r.reverse ? r.other : p;
+  return `<div class="rel-line"><span class="rel-dot" style="--c:${colorOf(r.other)}"></span><span>${who(subject)} est ${esc(theRel(label))} ${vowel(of.name) ? 'd\'' : 'de '}${who(of)}</span></div>`;
+}
+let relSwap = false;  // false : « [X] est … de <fiche> » ; true : « <fiche> est … de [X] »
 function personSheet() {
   const p = person(sheetPerson);
   if (!p) return closeSheet();
   const rels = relativesOf(p);
-  const names = state.people.filter((x) => x.id !== p.id).map((x) => `<option value="${esc(x.name)}">`).join('');
   return `
     <div class="sheet-head">${avatar(p, true)}
-      <div class="grow"><h1>${esc(p.name)}</h1><div class="sub">${esc(subtitle(p))}${p.lastSeen ? ` · vu(e) ${rel(daysFrom(p.lastSeen))}` : ''}</div></div>
+      <div class="grow"><h1>${esc(p.name)}</h1><div class="sub">${esc(subtitle(p))}${p.lastSeen ? ` · vu(e) ${rel(daysFrom(p.lastSeen))}` : ''}</div>
+        ${relationLine(p) && p.ring !== 2 ? `<div class="sub rel-sub">${esc(relationLine(p))}</div>` : ''}</div>
       <button class="icon-btn" data-action="edit" data-id="${p.id}" aria-label="Modifier"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
@@ -456,17 +506,17 @@ function personSheet() {
       <form data-form="event" class="row" style="margin-top:8px"><input type="date" name="date" required style="width:auto"><input class="grow" type="text" name="text" placeholder="Ex. entretien d'embauche, opération, vacances au Japon" required><button class="btn small">Ajouter</button></form>
     </div>
 
-    <h3>Ses proches & relations</h3>
+    <h3>Relations</h3>
     <div class="card">
-      <ul class="items">${rels.map((r) => `<li>${avatar(r.other)}<div class="grow"><span class="who" data-action="open" data-id="${r.other.id}">${esc(r.other.name)}</span><div class="muted small">${esc(r.text)}</div></div>
-        <button class="x-btn" data-action="link-del" data-id="${r.link.id}" aria-label="Retirer le lien">×</button></li>`).join('')}</ul>
-      <form data-form="relative" class="row" style="margin-top:8px">
-        <input type="text" name="label" placeholder="Lien : mari, fille, copain…" style="flex:1;min-width:110px">
-        <input type="text" name="name" placeholder="Prénom (si connu)" list="names" style="flex:1;min-width:110px">
-        <button class="btn small">Ajouter</button>
-        <datalist id="names">${names}</datalist>
+      ${rels.length ? `<ul class="items">${rels.map((r) => `<li>${avatar(r.other)}<div class="grow">${relSentenceHtml(r, p)}</div>
+        <button class="x-btn" data-action="link-del" data-id="${r.link.id}" aria-label="Retirer ce lien">×</button></li>`).join('')}</ul>` : '<p class="empty" style="margin-top:0">Aucune relation notée.</p>'}
+      <form data-form="relative" class="rel-form">
+        ${relSwap ? `<b>${esc(p.name)}</b> est` : `<div class="combo" data-combo="person"><input type="text" name="name" placeholder="Choisir ou écrire un prénom" autocomplete="off"><div class="combo-list" hidden></div></div> est`}
+        <div class="combo" data-combo="rel"><input type="text" name="label" placeholder="lien (femme, fils…)" autocomplete="off"><div class="combo-list" hidden></div></div>
+        de ${relSwap ? `<div class="combo" data-combo="person"><input type="text" name="name" placeholder="Choisir ou écrire un prénom" autocomplete="off"><div class="combo-list" hidden></div></div>` : `<b>${esc(p.name)}</b>`}
+        <div class="row" style="margin-top:4px;width:100%"><button type="button" class="btn small ghost" data-action="rel-swap" title="Inverser le sens">⇄ Inverser</button><span class="grow"></span><button class="btn small primary">Ajouter le lien</button></div>
       </form>
-      <p class="muted small" style="margin:6px 0 0">Une personne nouvelle est ajoutée au niveau 2. Choisis un prénom existant pour relier deux personnes que tu connais.</p>
+      <p class="muted small" style="margin:8px 0 0">Il suffit de le dire une fois : le lien s'affiche aussi sur la fiche de l'autre personne. Un prénom inconnu crée une personne de niveau 2.</p>
     </div>
 
     <h3>Ce que je sais</h3>
@@ -479,8 +529,68 @@ function personSheet() {
         <div class="row" style="margin-top:8px"><input type="date" name="date" value="${today()}" style="width:auto"><span class="grow"></span><button class="btn small primary">Noter</button></div></form>
       <ul class="items" style="margin-top:10px">${p.notes.map((n) => `<li><div class="grow"><div class="note-date">${fmtDay(n.date)} · ${rel(daysFrom(n.date))}</div>${esc(n.text)}</div>
         <button class="x-btn" data-action="note-del" data-id="${p.id}" data-item="${n.id}" aria-label="Supprimer">×</button></li>`).join('')}</ul>
-    </div>`;
+    </div>
+    <div class="row" style="margin-top:26px;justify-content:center"><button class="btn ghost danger" data-action="delete-person" data-id="${p.id}">Supprimer ${esc(p.name)}</button></div>`;
 }
+
+/* ---------- listes déroulantes (saisie libre permise) ---------- */
+function comboOptions(kind, q) {
+  const nq = norm(q);
+  if (kind === 'rel') {
+    const list = RELATIONS.map(([l]) => l).filter((l) => !nq || norm(l).includes(nq));
+    return [{ head: 'Liens' }, ...list.map((l) => ({ value: l, label: l }))];
+  }
+  const p = person(sheetPerson);
+  const linked = new Set(p ? relativesOf(p).map((r) => r.other.id) : []);
+  const pool = state.people.filter((x) => (!p || x.id !== p.id) && !linked.has(x.id) && (!nq || norm(x.name).includes(nq)));
+  const out = [];
+  const exact = state.people.some((x) => norm(x.name) === nq);
+  if (q.trim() && !exact) out.push({ value: q.trim(), label: `+ Nouvelle personne : « ${q.trim()} »`, add: true });
+  const sections = [];
+  if (p) for (const gid of p.groups) {
+    const g = group(gid);
+    if (g) sections.push([`Groupe ${g.name}`, pool.filter((x) => x.groups.includes(gid))]);
+  }
+  const shown = new Set(sections.flatMap(([, l]) => l.map((x) => x.id)));
+  const rest = pool.filter((x) => !shown.has(x.id));
+  sections.push(['Niveau 1', rest.filter((x) => x.ring < 2)], ['Niveau 2', rest.filter((x) => x.ring === 2)]);
+  for (const [head, l] of sections) {
+    if (!l.length) continue;
+    out.push({ head });
+    l.sort((a, b) => a.name.localeCompare(b.name, 'fr')).forEach((x) => out.push({ value: x.name, label: x.name, sub: subtitle(x), c: colorOf(x) }));
+  }
+  return out;
+}
+function openCombo(input) {
+  const box = input.closest('.combo'), list = box.querySelector('.combo-list');
+  const opts = comboOptions(box.dataset.combo, input.value);
+  list.innerHTML = opts.map((o) => (o.head ? `<div class="combo-head">${esc(o.head)}</div>`
+    : `<button type="button" class="combo-opt${o.add ? ' add' : ''}" data-value="${esc(o.value)}">${o.c ? `<span class="dot" style="--c:${o.c}"></span>` : ''}<span>${esc(o.label)}</span>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</button>`)).join('');
+  const real = opts.filter((o) => !o.head);
+  // rien à proposer, ou la saisie correspond déjà exactement : on referme
+  list.hidden = !real.length || (real.length === 1 && norm(real[0].value) === norm(input.value));
+}
+document.addEventListener('keydown', (e) => {
+  const box = e.target.closest && e.target.closest('.combo');
+  if (box && (e.key === 'Escape' || e.key === 'Tab')) box.querySelector('.combo-list').hidden = true;
+});
+document.addEventListener('focusin', (e) => { if (e.target.closest && e.target.closest('.combo') && e.target.tagName === 'INPUT') openCombo(e.target); });
+document.addEventListener('focusout', (e) => {
+  const box = e.target.closest && e.target.closest('.combo');
+  if (box) setTimeout(() => { if (!box.contains(document.activeElement)) box.querySelector('.combo-list').hidden = true; }, 120);
+});
+// on choisit au pointerdown pour ne pas perdre le champ avant le clic
+document.addEventListener('pointerdown', (e) => {
+  const opt = e.target.closest && e.target.closest('.combo-opt');
+  if (!opt) return;
+  e.preventDefault();
+  const box = opt.closest('.combo'), input = box.querySelector('input');
+  input.value = opt.dataset.value;
+  box.querySelector('.combo-list').hidden = true;
+  const next = box.parentElement.querySelectorAll('.combo input');
+  const i = [...next].indexOf(input);
+  if (next[i + 1] && !next[i + 1].value) next[i + 1].focus(); else input.blur();
+});
 
 /* ---------- modifier une personne ---------- */
 let editId = null;
@@ -876,12 +986,12 @@ const actions = {
   'note-del': async (id, item) => { if (!await ask('Supprimer cette note ?', 'Supprimer')) return; const p = person(id); p.notes = p.notes.filter((x) => x.id !== item); save(); },
   'link-del': (id) => { state.links = state.links.filter((l) => l.id !== id); save(); },
   'delete-person': async (id) => {
-    const p = person(id);
-    if (!await ask(`Supprimer ${p.name} et tout ce que tu as noté ?`, 'Supprimer')) return;
-    state.people = state.people.filter((x) => x.id !== id);
-    state.links = state.links.filter((l) => l.from !== id && l.to !== id);
-    save(); sheetRender = null; closeSheet(); toast(`${p.name} supprimé(e)`);
+    if (await deletePeople([id])) { sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true; }
   },
+  'select-mode': () => { selecting = selecting ? null : new Set(); renderPeople(); },
+  'select-toggle': (id) => { selecting.has(id) ? selecting.delete(id) : selecting.add(id); renderPeople(); },
+  'delete-selected': async () => { if (selecting.size && await deletePeople([...selecting])) { selecting = null; renderPeople(); } },
+  'rel-swap': () => { relSwap = !relSwap; refreshSheet(); },
   'group-del': async (id) => {
     const g = group(id);
     if (!await ask(`Supprimer le groupe « ${g.name} » ? Les personnes restent.`, 'Supprimer')) return;
@@ -937,12 +1047,17 @@ document.addEventListener('submit', (e) => {
   if (kind === 'event') { p.events.push({ id: uid(), date: val('date'), text: val('text'), done: false }); save(); }
   if (kind === 'note') { addNote(p, val('text'), val('date') || today()); save(); }
   if (kind === 'relative') {
-    const label = val('label').toLowerCase(), name = val('name');
-    if (!label && !name) return;
+    const label = val('label').toLowerCase().replace(/^(le |la |l'|son |sa )/, ''), name = val('name');
+    if (!label) { toast('Choisis ou écris le lien (femme, fils, ami…)'); return; }
     let r = name && findByName(name);
-    if (!r) r = newPerson(name || `${cap(label || 'proche')} ${de(p.name)}`, 2);
-    if (r.id !== p.id) state.links.push({ id: uid(), from: p.id, to: r.id, label });
-    save(); toast(`${r.name} ajouté(e) aux proches de ${p.name}`);
+    const created = !r;
+    if (!r && relSwap && !name) { toast('Choisis la personne'); return; }
+    if (!r) r = newPerson(name || `${cap(label)} ${de(p.name)}`, p.ring === 0 ? 1 : 2);
+    if (r.id === p.id) return;
+    const [from, to] = relSwap ? [r, p] : [p, r];   // « to est <label> de from »
+    state.links = state.links.filter((l) => !((l.from === from.id && l.to === to.id) || (l.from === to.id && l.to === from.id)));
+    state.links.push({ id: uid(), from: from.id, to: to.id, label });
+    save(); toast(`${to.name} est ${theRel(label)} ${de(from.name)}${created ? ' (nouvelle personne)' : ''}`);
   }
   if (kind === 'group') { newGroup(val('name')); save(); }
   if (kind === 'edit') {
@@ -1017,6 +1132,7 @@ document.addEventListener('change', (e) => {
   if (i != null && dict && dict.items) dict.items[+i].off = !e.target.checked;
 });
 document.addEventListener('input', (e) => {
+  if (e.target.closest && e.target.closest('.combo')) openCombo(e.target);
   if (e.target.id === 'dict-text' && dict) dict.text = e.target.value;
   if (e.target.name === 'who') updateCaptureNew();
   if (e.target.id === 'meet-search') renderMeetResults(e.target.value);
