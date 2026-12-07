@@ -688,7 +688,7 @@ function entryForm(p) {
         <select name="group" class="grow"><option value="">Sans groupe</option>${state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></div>
     </div>`}
     <div class="seg">${Object.entries(KINDS).map(([key, v]) => `<button type="button" data-action="entry-kind" data-id="${key}" aria-pressed="${entryKind === key}">${v.tab}</button>`).join('')}</div>
-    <label class="field"><span class="entry-label">${k.label}</span><textarea name="text" required placeholder="${esc(k.ph)}"></textarea></label>
+    <label class="field"><span class="entry-label">${k.label}</span><textarea name="text" ${p ? 'required' : ''} placeholder="${esc(k.ph)}"></textarea></label>
     <label class="field entry-date" ${k.date ? '' : 'hidden'}><span>${k.date}</span><input type="date" name="date" value="${entryKind === 'event' ? '' : today()}" ${entryKind === 'event' ? 'required' : ''}></label>
     ${p ? '' : `<label class="check"><input type="checkbox" name="seen"> Je l'ai vu(e) aujourd'hui</label>`}
     <div class="row" style="margin-top:14px">${p ? '<button class="btn primary">Ajouter</button>'
@@ -1160,7 +1160,17 @@ document.addEventListener('submit', (e) => {
   if (kind === 'entry') {
     const fixed = f.dataset.id && person(f.dataset.id);
     const k = f.dataset.kind || 'note', text = val('text'), date = val('date');
-    if (!text) return;
+    if (!text) {
+      // pas de texte : on peut seulement cocher ou décocher « vu(e) aujourd'hui »
+      const q0 = !fixed && findByName(val('who'));
+      if (!q0) { toast(val('who') ? 'Écris ce que tu as appris' : 'Choisis la personne'); return; }
+      const on = f.elements.seen.checked;
+      if ((q0.lastSeen === today()) === on) { toast(`Écris ce que tu as appris, ou change « vu(e) aujourd'hui »`); return; }
+      setSeen(q0, on); save();
+      toast(on ? `${q0.name} : vu(e) aujourd'hui` : `${q0.name} : « vu(e) aujourd'hui » retiré`);
+      sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true;
+      return;
+    }
     if (k === 'event' && !date) { toast("Indique la date de l'événement"); f.elements.date.focus(); return; }
     let q = fixed;
     if (!q) {
