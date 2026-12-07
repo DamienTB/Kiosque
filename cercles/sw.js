@@ -1,6 +1,6 @@
 /* Service worker de Cercles : l'app s'ouvre même sans réseau.
    Les données ne passent jamais par ici : elles restent dans le stockage du téléphone. */
-const CACHE = 'cercles-v1';
+const CACHE = 'cercles-v2';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'graph.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

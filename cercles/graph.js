@@ -1,7 +1,6 @@
 /* Le nuage : toi au centre, tes groupes (travail, lycée…) en nuages autour,
    les personnages secondaires (niveau 2) un peu plus loin, accrochés à la personne qui les relie à toi. */
 
-const NS = 'http://www.w3.org/2000/svg';
 
 function hash(str) {
   let h = 2166136261;
@@ -39,7 +38,7 @@ export function computeLayout(state) {
   const anchor = new Map(clusters.map((c) => [c.key, c]));
 
   const nodes = new Map();
-  center.forEach((p, i) => nodes.set(p.id, { p, x: (i - (center.length - 1) / 2) * 74, y: 0, fixed: true }));
+  center.forEach((p, i) => nodes.set(p.id, { p, x: (i - (center.length - 1) / 2) * 96, y: 0, fixed: true }));
 
   for (const p of ring1) {
     const cs = p.groups.map((id) => anchor.get(id)).filter(Boolean);
@@ -119,151 +118,423 @@ export function computeLayout(state) {
   return { nodes, clusters, R1 };
 }
 
-/* ----- rendu ----- */
-function el(tag, attrs = {}, parent) {
-  const e = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-  if (parent) parent.appendChild(e);
-  return e;
-}
+
+/* ----- rendu 3D (canvas) -----
+   Le nuage est un disque légèrement incliné, vu en perspective : chaque groupe flotte à sa propre
+   profondeur, les niveaux 2 un peu plus loin, et un champ d'étoiles très lointain donne la parallaxe.
+   La caméra suit le doigt, le gyroscope (ou la souris) et glisse d'une personne à l'autre. */
+
 const initials = (name) => name.replace(/\(.*?\)/g, '').trim().split(/[\s-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const FOCAL = 900;
+const BASE_TILT = 0.42;
 
-export function createCloud(container, { onSelect }) {
-  const svg = el('svg', { role: 'img', 'aria-label': 'Nuage de relations' });
-  container.appendChild(svg);
-  const defs = el('defs', {}, svg);
-  const blur = el('filter', { id: 'cloud-blur', x: '-50%', y: '-50%', width: '200%', height: '200%' }, defs);
-  el('feGaussianBlur', { stdDeviation: 22 }, blur);
-  const world = el('g', {}, svg);
+function hexToRgb(c) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(c || '');
+  if (!m) return [140, 140, 160];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+const mix = (rgb, to, t) => rgb.map((v, i) => Math.round(v + (to[i] - v) * t));
 
-  let view = { x: 0, y: 0, k: 1 };
-  let bounds = null;
-  let layout = null;
-  const apply = () => {
-    const w = container.clientWidth, h = container.clientHeight;
-    world.setAttribute('transform', `translate(${w / 2 + view.x},${h / 2 + view.y}) scale(${view.k})`);
-  };
+export function createCloud(container, { onSelect, onClear }) {
+  const canvas = document.createElement('canvas');
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Nuage de relations');
+  container.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
 
-  function fitTo(pts, pad = 50) {
-    if (!pts.length) return;
-    const w = container.clientWidth || 360, h = container.clientHeight || 500;
-    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
-    const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad;
-    const minY = Math.min(...ys) - pad, maxY = Math.max(...ys) + pad;
-    const k = Math.min(1.5, Math.min(w / (maxX - minX), h / (maxY - minY)));
-    view = { k, x: -((minX + maxX) / 2) * k, y: -((minY + maxY) / 2) * k };
-    apply();
+  let theme = {};
+  function readTheme() {
+    const cs = getComputedStyle(document.documentElement);
+    const v = (n) => cs.getPropertyValue(n).trim();
+    theme = { dark: v('--is-dark') === '1', bg: v('--bg'), bg2: v('--bg-2'), ink: v('--ink'), ink2: v('--ink-2'), ink3: v('--ink-3'), line: v('--line'), accent: v('--accent'), accent2: v('--accent-2') };
+    theme.inkRgb = hexToRgb(theme.ink); theme.bgRgb = hexToRgb(theme.bg);
+  }
+  readTheme();
+
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = container.clientWidth; H = container.clientHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    // sur un téléphone en portrait, on étire le nuage en hauteur pour occuper l'écran
+    const a = H > W * 1.2 ? { x: .92, y: 1.38 } : { x: 1, y: 1 };
+    if (last && (a.x !== aspect.x || !last.done)) { aspect = a; last.done = true; setData(last.state, last.opts); }
+    aspect = a;
+    wake();
+  }
+  new ResizeObserver(resize).observe(container);
+
+  /* --- scène --- */
+  let nodes = new Map();      // id -> nœud animé
+  let edges = [];
+  let clusters = [];
+  let R1 = 230, RMAX = 400;
+  let selected = null, neighbors = new Set(), focusGroup = null;
+  const stars = Array.from({ length: 140 }, (_, i) => {
+    const a = Math.random() * Math.PI * 2, d = 200 + Math.random() * 1400;
+    return { x: Math.cos(a) * d, y: Math.sin(a) * d, z: 500 + Math.random() * 2200, r: .5 + Math.random() * 1.3, tw: Math.random() * 6 };
+  });
+
+  /* --- caméra --- */
+  const cam = { x: 0, y: 0, k: 0.8, rx: BASE_TILT, ry: 0, oy: 0 };
+  let aspect = { x: 1, y: 1 }, last = null;
+  const goal = { x: 0, y: 0, k: 0.8 };
+  const par = { x: 0, y: 0, tx: 0, ty: 0 };     // parallaxe (souris / gyroscope)
+  let vel = { x: 0, y: 0 };                     // inertie après un glissé
+  let dragging = false, lastInput = 0;
+
+  function project(x, y, z) {
+    const X = x - cam.x, Y = y - cam.y;
+    const cy = Math.cos(cam.ry), sy = Math.sin(cam.ry), cx = Math.cos(cam.rx), sx = Math.sin(cam.rx);
+    const x1 = X * cy + z * sy, z1 = -X * sy + z * cy;
+    const y2 = Y * cx + z1 * sx, z2 = z1 * cx - Y * sx;
+    const f = FOCAL / Math.max(80, FOCAL + z2 * cam.k);
+    return { sx: W / 2 + x1 * f * cam.k, sy: H / 2 + y2 * f * cam.k + H * 0.04 + cam.oy, f, z: z2 };
   }
 
-  function render(state, { focus = null } = {}) {
-    layout = computeLayout(state);
-    const { nodes, clusters, R1 } = layout;
-    world.replaceChildren();
-    const colorOf = (p) => {
-      const g = state.groups.find((x) => p.groups.includes(x.id));
-      if (g) return g.color;
-      if (p.ring === 2) {
-        const n = nodes.get(p.id);
-        const par = n && n.parents && n.parents[0] && nodes.get(n.parents[0]);
-        if (par) return colorOf(par.p);
+  function setData(state, opts = {}) {
+    const { focus = null, colorOf } = opts;
+    last = { state, opts, done: !!W };
+    const L = computeLayout(state);
+    for (const n of L.nodes.values()) { n.x *= aspect.x; n.y *= aspect.y; }
+    R1 = L.R1;
+    clusters = L.clusters;
+    const zOf = new Map();
+    clusters.forEach((c) => { c.z = (hash(c.key + 'z') - .5) * 220; });
+    const old = nodes;
+    nodes = new Map();
+    for (const [id, n] of L.nodes) {
+      let z = 0;
+      if (n.p.ring === 1) {
+        const cs = clusters.filter((c) => c.members.includes(n.p));
+        z = cs.length ? cs.reduce((s, c) => s + c.z, 0) / cs.length : 0;
+        z += (hash(id + 'j') - .5) * 50;
       }
-      return p.ring === 0 ? 'var(--accent)' : '#8f877a';
-    };
-    const inFocus = (p) => {
-      if (!focus) return true;
-      if (p.ring === 0) return true;
-      if (p.groups.includes(focus)) return true;
-      const n = nodes.get(p.id);
-      return !!(n.parents && n.parents.some((id) => nodes.get(id).p.groups.includes(focus)));
-    };
-
-    // orbites
-    const maxR = Math.max(R1 + 160, ...[...nodes.values()].map((n) => Math.hypot(n.x, n.y) + 30));
-    el('circle', { class: 'orbit', r: R1 }, world);
-    el('circle', { class: 'orbit', r: maxR }, world);
-    el('text', { class: 'olabel', x: 0, y: -R1 + 16, 'text-anchor': 'middle' }, world).textContent = 'Niveau 1';
-    el('text', { class: 'olabel', x: 0, y: -maxR + 16, 'text-anchor': 'middle' }, world).textContent = 'Niveau 2';
-
-    // nuages de groupes
-    const cloudLayer = el('g', { filter: 'url(#cloud-blur)' }, world);
-    for (const c of clusters) {
-      if (!c.group) continue;
-      const dim = focus && focus !== c.key;
-      const g = el('g', { opacity: dim ? 0.07 : 0.3, fill: c.group.color }, cloudLayer);
-      el('circle', { cx: c.cx, cy: c.cy, r: Math.max(60, c.r * 0.75) }, g);
-      for (const p of c.members) { const n = nodes.get(p.id); el('circle', { cx: n.x, cy: n.y, r: 58 }, g); }
+      zOf.set(id, z);
+      const prev = old.get(id);
+      nodes.set(id, {
+        id, p: n.p, ring: n.p.ring, parents: n.parents || [],
+        tx: n.x, ty: n.y, tz: z,
+        x: prev ? prev.x : n.x * 0.05, y: prev ? prev.y : n.y * 0.05, z: prev ? prev.z : 0,
+        a: prev ? prev.a : 0, delay: prev ? 0 : (n.p.ring * 120 + hash(id) * 260),
+        r: n.p.ring === 0 ? 26 : n.p.ring === 1 ? 19 : 13,
+        rgb: hexToRgb(colorOf(n.p)), alert: n.p.alert,
+      });
     }
-
-    // liens
-    const linkLayer = el('g', {}, world);
     for (const n of nodes.values()) {
-      if (n.p.ring !== 1) continue;
-      el('line', { x1: 0, y1: 0, x2: n.x, y2: n.y, stroke: 'var(--line)', 'stroke-width': 1, class: inFocus(n.p) ? '' : 'dim' }, linkLayer);
+      if (n.ring === 2) {
+        const pz = n.parents.length ? n.parents.reduce((s, id) => s + zOf.get(id), 0) / n.parents.length : 0;
+        n.tz = pz + 70 + hash(n.id + 'z') * 40;
+      }
+    }
+    RMAX = Math.max(R1 + 150, ...[...nodes.values()].map((n) => Math.hypot(n.tx / aspect.x, n.ty / aspect.y) + 40));
+
+    // liens : toi → niveau 1, les liens notés, et entre collègues d'un même groupe (2 plus proches)
+    edges = [];
+    const center = [...nodes.values()].filter((n) => n.ring === 0);
+    for (const n of nodes.values()) {
+      if (n.ring === 1) center.forEach((c) => edges.push({ a: c.id, b: n.id, kind: 'me' }));
+    }
+    const seen = new Set();
+    for (const c of clusters) {
+      const ms = c.members.map((p) => nodes.get(p.id));
+      for (const m of ms) {
+        const near = ms.filter((o) => o !== m).sort((A, B) => Math.hypot(A.tx - m.tx, A.ty - m.ty) - Math.hypot(B.tx - m.tx, B.ty - m.ty)).slice(0, 2);
+        for (const o of near) {
+          const k = [m.id, o.id].sort().join('|');
+          if (!seen.has(k)) { seen.add(k); edges.push({ a: m.id, b: o.id, kind: 'group', rgb: c.group ? hexToRgb(c.group.color) : null }); }
+        }
+      }
     }
     for (const l of state.links) {
-      const A = nodes.get(l.from), B = nodes.get(l.to);
-      if (!A || !B) continue;
-      const vis = inFocus(A.p) && inFocus(B.p);
-      const strong = A.p.ring === 2 || B.p.ring === 2;
-      el('line', { x1: A.x, y1: A.y, x2: B.x, y2: B.y, stroke: strong ? colorOf(B.p.ring === 2 ? B.p : A.p) : 'var(--ink-3)',
-        'stroke-width': strong ? 1.6 : 1.2, 'stroke-dasharray': strong ? '' : '4 4', opacity: .7, class: vis ? '' : 'dim' }, linkLayer);
-      if (l.label && vis) {
-        el('text', { class: 'elabel', x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 - 3 }, linkLayer).textContent = l.label;
+      if (nodes.has(l.from) && nodes.has(l.to)) edges.push({ a: l.from, b: l.to, kind: 'link', label: l.label });
+    }
+
+    focusGroup = focus;
+    if (selected && !nodes.has(selected)) selected = null;
+    computeNeighbors();
+    if (!selected) frame();
+    wake();
+  }
+
+  function computeNeighbors() {
+    neighbors = new Set();
+    if (!selected) return;
+    neighbors.add(selected);
+    for (const e of edges) {
+      if (e.kind === 'me') continue;
+      if (e.a === selected) neighbors.add(e.b);
+      if (e.b === selected) neighbors.add(e.a);
+    }
+  }
+
+  const visible = (n) => {
+    if (selected) return neighbors.has(n.id) || n.ring === 0;
+    if (!focusGroup) return true;
+    if (n.ring === 0 || n.p.groups.includes(focusGroup)) return true;
+    return n.parents.some((id) => nodes.get(id)?.p.groups.includes(focusGroup));
+  };
+
+  function fitPoints(pts, pad, hFrac = .78) {
+    if (!pts.length || !W) return;
+    const xs = pts.map((n) => n.tx), ys = pts.map((n) => n.ty);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const k = Math.min(1.7, (W - 2 * pad) / Math.max(120, maxX - minX), (H * hFrac - 2 * pad) / Math.max(120, (maxY - minY) * Math.cos(BASE_TILT)));
+    goal.k = clamp(k, 0.25, 1.7);
+    goal.x = (minX + maxX) / 2; goal.y = (minY + maxY) / 2;
+    wake();
+  }
+  function frame() {
+    if (selected) {
+      const ns = [...neighbors].map((id) => nodes.get(id)).filter(Boolean);
+      fitPoints(ns, 40, .4);
+      goal.k = Math.min(goal.k, 1.25);
+      cam.oyGoal = -H * .2;
+    } else if (focusGroup) {
+      cam.oyGoal = 0;
+      fitPoints([...nodes.values()].filter((n) => visible(n) && n.ring > 0), 50);
+    } else {
+      cam.oyGoal = 0;
+      fitPoints([...nodes.values()], 34);
+    }
+  }
+
+  /* --- dessin --- */
+  let t0 = performance.now(), running = false;
+  function wake() { if (!running) { running = true; requestAnimationFrame(tick); } }
+
+  function tick(now) {
+    if (!container.getClientRects().length || document.hidden) { running = false; return; }   // vue cachée : on dort
+    const t = now - t0;
+    // caméra
+    if (!dragging) {
+      goal.x += vel.x; goal.y += vel.y;
+      vel.x *= 0.92; vel.y *= 0.92;
+    }
+    cam.x = lerp(cam.x, goal.x, dragging ? 1 : .1);
+    cam.y = lerp(cam.y, goal.y, dragging ? 1 : .1);
+    cam.k = lerp(cam.k, goal.k, .12);
+    cam.oy = lerp(cam.oy, cam.oyGoal || 0, .1);
+    const idle = now - lastInput > 2500;
+    const ambX = idle ? Math.sin(t / 5200) * .35 : 0, ambY = idle ? Math.cos(t / 6100) * .25 : 0;
+    par.x = lerp(par.x, par.tx + ambX + clamp(vel.x * .02, -.4, .4), .05);
+    par.y = lerp(par.y, par.ty + ambY + clamp(vel.y * .02, -.3, .3), .05);
+    cam.ry = par.x * 0.22;
+    cam.rx = BASE_TILT + par.y * 0.14;
+
+    // nœuds (apparition progressive au premier affichage)
+    for (const n of nodes.values()) {
+      const go = t > n.delay;
+      if (go) {
+        n.x = lerp(n.x, n.tx, .09); n.y = lerp(n.y, n.ty, .09); n.z = lerp(n.z, n.tz, .09);
+        n.a = lerp(n.a, visible(n) ? 1 : .12, .1);
+      }
+    }
+    draw(t);
+    requestAnimationFrame(tick);
+  }
+
+  function ring(rad, z, alpha) {
+    ctx.beginPath();
+    for (let i = 0; i <= 96; i++) {
+      const a = (i / 96) * Math.PI * 2;
+      const P = project(Math.cos(a) * rad * aspect.x, Math.sin(a) * rad * aspect.y, z);
+      i ? ctx.lineTo(P.sx, P.sy) : ctx.moveTo(P.sx, P.sy);
+    }
+    ctx.strokeStyle = rgba(theme.inkRgb, alpha);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 7]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function label(text, x, y, { size = 12, weight = 500, color, halo = true, alpha = 1, spacing = 0 } = {}) {
+    ctx.font = `${weight} ${size}px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = spacing + 'px';
+    ctx.globalAlpha = alpha;
+    if (halo) { ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.strokeStyle = rgba(theme.bgRgb, .85); ctx.strokeText(text, x, y); }
+    ctx.fillStyle = color || theme.ink;
+    ctx.fillText(text, x, y);
+    ctx.globalAlpha = 1;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  }
+
+  function draw(t) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // fond
+    const g = ctx.createRadialGradient(W / 2, H * .45, 0, W / 2, H * .45, Math.max(W, H) * .8);
+    g.addColorStop(0, theme.bg2); g.addColorStop(1, theme.bg);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+    // étoiles lointaines : elles bougent beaucoup moins que les gens → parallaxe
+    for (const s of stars) {
+      const P = project(s.x + cam.x * .7, s.y + cam.y * .7, s.z);
+      if (P.sx < -5 || P.sx > W + 5 || P.sy < -5 || P.sy > H + 5) continue;
+      const tw = .55 + .45 * Math.sin(t / 900 + s.tw);
+      ctx.fillStyle = rgba(theme.inkRgb, (theme.dark ? .55 : .22) * tw);
+      ctx.beginPath(); ctx.arc(P.sx, P.sy, s.r * (theme.dark ? 1 : 1.3), 0, 7); ctx.fill();
+    }
+
+    // orbites
+    ring(R1, 0, theme.dark ? .14 : .12);
+    ring(RMAX, 60, theme.dark ? .09 : .08);
+    const o1 = project(0, -R1 * aspect.y, 0), o2 = project(0, -RMAX * aspect.y, 60);
+    label('NIVEAU 1', o1.sx, o1.sy, { size: 9, weight: 600, color: theme.ink3, spacing: 1.5, alpha: .8 });
+    label('NIVEAU 2', o2.sx, o2.sy, { size: 9, weight: 600, color: theme.ink3, spacing: 1.5, alpha: .8 });
+
+    // projections
+    const P = new Map();
+    for (const n of nodes.values()) P.set(n.id, project(n.x, n.y, n.z));
+
+    // nébuleuses des groupes
+    ctx.globalCompositeOperation = theme.dark ? 'lighter' : 'source-over';
+    for (const c of clusters) {
+      if (!c.group) continue;
+      const rgb = hexToRgb(c.group.color);
+      const dim = (focusGroup && focusGroup !== c.key) || (selected && !c.members.some((p) => neighbors.has(p.id)));
+      const base = (theme.dark ? .26 : .2) * (dim ? .25 : 1);
+      for (const p of c.members) {
+        const n = nodes.get(p.id), Q = P.get(p.id);
+        const R = 95 * Q.f * cam.k;
+        const rg = ctx.createRadialGradient(Q.sx, Q.sy, 0, Q.sx, Q.sy, R);
+        rg.addColorStop(0, rgba(rgb, base * n.a + .02)); rg.addColorStop(1, rgba(rgb, 0));
+        ctx.fillStyle = rg;
+        ctx.beginPath(); ctx.arc(Q.sx, Q.sy, R, 0, 7); ctx.fill();
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    // liens
+    for (const e of edges) {
+      const A = nodes.get(e.a), B = nodes.get(e.b), PA = P.get(e.a), PB = P.get(e.b);
+      const hot = selected && (e.a === selected || e.b === selected) && e.kind !== 'me';
+      let alpha = Math.min(A.a, B.a);
+      let rgb = theme.inkRgb, w = 1;
+      if (e.kind === 'me') { alpha *= theme.dark ? .1 : .12; }
+      else if (e.kind === 'group') { rgb = e.rgb || rgb; alpha *= theme.dark ? .35 : .4; }
+      else { rgb = B.ring === 2 ? B.rgb : A.ring === 2 ? A.rgb : theme.inkRgb; alpha *= .6; w = 1.4; }
+      if (hot) { alpha = .95; w = 2.2; rgb = A.id === selected ? B.rgb : A.rgb; }
+      ctx.strokeStyle = rgba(rgb, alpha);
+      ctx.lineWidth = w * Math.min(PA.f, PB.f) * Math.max(.7, cam.k);
+      if (e.kind === 'link' && !hot && A.ring < 2 && B.ring < 2) ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.moveTo(PA.sx, PA.sy); ctx.lineTo(PB.sx, PB.sy); ctx.stroke();
+      ctx.setLineDash([]);
+      if (hot) {
+        // petite lumière qui voyage le long du lien
+        const u = ((t / 1400) + hash(e.a + e.b)) % 1;
+        const from = e.a === selected ? PA : PB, to = e.a === selected ? PB : PA;
+        ctx.fillStyle = rgba(rgb, .9);
+        ctx.beginPath(); ctx.arc(lerp(from.sx, to.sx, u), lerp(from.sy, to.sy, u), 2.6, 0, 7); ctx.fill();
+      }
+      if (e.label && (hot || (!selected && cam.k > 1.05)) && alpha > .2) {
+        label(e.label, (PA.sx + PB.sx) / 2, (PA.sy + PB.sy) / 2 - 7, { size: 10, color: theme.ink2, alpha: Math.min(1, alpha + .2) });
       }
     }
 
-    // personnes
-    const nodeLayer = el('g', {}, world);
-    for (const n of nodes.values()) {
-      const p = n.p;
-      const r = p.ring === 0 ? 26 : p.ring === 1 ? 20 : 14;
-      const g = el('g', { class: 'node' + (inFocus(p) ? '' : ' dim'), transform: `translate(${n.x},${n.y})`, 'data-id': p.id }, nodeLayer);
-      el('circle', { r, fill: colorOf(p), opacity: p.ring === 2 ? 0.75 : 1, stroke: 'var(--paper)', 'stroke-width': 2.5 }, g);
-      el('text', { class: 'initials', 'font-size': r * 0.75 }, g).textContent = initials(p.name);
-      el('text', { class: 'name r' + p.ring, y: r + 14 }, g).textContent = p.name;
-      if (p.alert) el('circle', { cx: r * 0.72, cy: -r * 0.72, r: 5.5, fill: 'var(--accent)', stroke: 'var(--paper)', 'stroke-width': 2 }, g);
+    // personnes, des plus lointaines aux plus proches
+    const order = [...nodes.values()].sort((a, b) => P.get(b.id).z - P.get(a.id).z);
+    for (const n of order) {
+      const Q = P.get(n.id);
+      const r = Math.max(n.ring === 0 ? 15 : n.ring === 1 ? 11 : 7, n.r * Q.f * cam.k);
+      if (Q.sx < -60 || Q.sx > W + 60 || Q.sy < -60 || Q.sy > H + 60) continue;
+      const depthFade = clamp(1.25 - Q.z / 500, .55, 1);
+      const a = n.a * depthFade;
+      const isSel = n.id === selected;
+
+      ctx.globalAlpha = a;
+      // halo
+      if (n.ring === 0 || isSel) {
+        const pulse = isSel ? 1 + .12 * Math.sin(t / 380) : 1;
+        const hg = ctx.createRadialGradient(Q.sx, Q.sy, r * .8, Q.sx, Q.sy, r * 2.4 * pulse);
+        hg.addColorStop(0, rgba(n.rgb, .45)); hg.addColorStop(1, rgba(n.rgb, 0));
+        ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(Q.sx, Q.sy, r * 2.4 * pulse, 0, 7); ctx.fill();
+      }
+      // ombre portée douce
+      ctx.fillStyle = `rgba(0,0,0,${theme.dark ? .35 : .12})`;
+      ctx.beginPath(); ctx.ellipse(Q.sx, Q.sy + r * .9, r * .85, r * .28, 0, 0, 7); ctx.fill();
+      // sphère
+      const sg = ctx.createRadialGradient(Q.sx - r * .35, Q.sy - r * .4, r * .1, Q.sx, Q.sy, r);
+      sg.addColorStop(0, rgba(mix(n.rgb, [255, 255, 255], .45), 1));
+      sg.addColorStop(1, rgba(mix(n.rgb, [0, 0, 0], .12), 1));
+      ctx.fillStyle = sg;
+      ctx.beginPath(); ctx.arc(Q.sx, Q.sy, r, 0, 7); ctx.fill();
+      ctx.lineWidth = Math.max(1.2, r * .12);
+      ctx.strokeStyle = isSel ? theme.ink : rgba(theme.dark ? [255, 255, 255] : [255, 255, 255], theme.dark ? .35 : .9);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (r > 7) label(initials(n.p.name), Q.sx, Q.sy + .5, { size: Math.round(r * .72), weight: 700, color: '#fff', halo: false, alpha: a });
+      if (n.alert) {
+        ctx.globalAlpha = a;
+        ctx.fillStyle = theme.accent2; ctx.strokeStyle = theme.bg; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(Q.sx + r * .72, Q.sy - r * .72, Math.max(3.5, r * .26), 0, 7); ctx.fill(); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      // prénom : toujours pour les proches, au zoom pour le niveau 2
+      const showName = n.ring < 2 || cam.k > .75 || neighbors.has(n.id);
+      if (showName && a > .2) {
+        label(n.p.name, Q.sx, Q.sy + r + 10, { size: n.ring === 0 ? 13 : n.ring === 1 ? 12 : 10.5, weight: n.ring === 0 || isSel ? 700 : 500, color: n.ring === 2 ? theme.ink2 : theme.ink, alpha: a });
+      }
     }
 
-    // étiquettes de groupes (par-dessus)
+    // noms des groupes, au-dessus de leur nuage
     for (const c of clusters) {
       if (!c.group) continue;
-      const dim = focus && focus !== c.key;
-      const d = Math.hypot(c.cx, c.cy) || 1;
-      const top = Math.min(...c.members.map((p) => nodes.get(p.id).y));
-      const lx = c.cx - (c.cx / d) * (c.r * 0.1), ly = top - 34;
-      el('text', { class: 'glabel', x: lx, y: ly, fill: c.group.color, opacity: dim ? .2 : 1 }, world).textContent = c.group.name;
+      const ms = c.members.map((p) => nodes.get(p.id));
+      const top = ms.reduce((m, n) => (n.y < m.y ? n : m), ms[0]);
+      const cx = ms.reduce((s, n) => s + n.x, 0) / ms.length;
+      const z = ms.reduce((s, n) => s + n.z, 0) / ms.length;
+      const Q = project(cx, top.y - 46, z);
+      const dim = (focusGroup && focusGroup !== c.key) || (selected && !c.members.some((p) => neighbors.has(p.id)));
+      label(c.group.name.toUpperCase(), Q.sx, Q.sy, { size: 11, weight: 800, color: c.group.color, spacing: 1.6, alpha: dim ? .25 : 1 });
     }
-
-    const pts = [...nodes.values()].filter((n) => inFocus(n.p));
-    bounds = pts;
-    fitTo(pts, 70);
   }
 
-  /* déplacement & zoom au doigt / à la souris */
+  /* --- gestes --- */
   const pointers = new Map();
-  let moved = 0, pinch = null;
-  svg.addEventListener('pointerdown', (e) => {
-    svg.setPointerCapture(e.pointerId);
+  let moved = 0, pinch = null, lastMove = null;
+  let askedMotion = false;
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    moved = 0;
+    moved = 0; dragging = true; vel = { x: 0, y: 0 }; lastInput = performance.now();
+    lastMove = { x: e.clientX, y: e.clientY, t: performance.now() };
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
-      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: view.k };
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: goal.k };
     }
+    askMotion();
+    wake();
   });
-  svg.addEventListener('pointermove', (e) => {
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse' && !pointers.size) {
+      const rect = canvas.getBoundingClientRect();
+      par.tx = ((e.clientX - rect.left) / rect.width - .5) * 1.6;
+      par.ty = ((e.clientY - rect.top) / rect.height - .5) * 1.2;
+      lastInput = performance.now();
+      return;
+    }
     const prev = pointers.get(e.pointerId);
     if (!prev) return;
     const cur = { x: e.clientX, y: e.clientY };
     pointers.set(e.pointerId, cur);
+    lastInput = performance.now();
     if (pointers.size === 1) {
-      view.x += cur.x - prev.x; view.y += cur.y - prev.y;
+      const dx = (cur.x - prev.x) / cam.k, dy = (cur.y - prev.y) / cam.k / Math.cos(cam.rx);
+      goal.x -= dx; goal.y -= dy; cam.x = goal.x; cam.y = goal.y;
       moved += Math.abs(cur.x - prev.x) + Math.abs(cur.y - prev.y);
-      apply();
+      const now = performance.now(), dt = Math.max(8, now - lastMove.t);
+      vel = { x: -(cur.x - lastMove.x) / cam.k * 16 / dt, y: -(cur.y - lastMove.y) / cam.k * 16 / dt };
+      lastMove = { x: cur.x, y: cur.y, t: now };
     } else if (pointers.size === 2 && pinch) {
       const [a, b] = [...pointers.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      zoomAt(pinch.k * d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      goal.k = clamp(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, .25, 3);
       moved += 10;
     }
   });
@@ -271,34 +542,60 @@ export function createCloud(container, { onSelect }) {
     const wasTap = pointers.size === 1 && moved < 8;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
+    if (!pointers.size) { dragging = false; if (performance.now() - lastMove.t > 80) vel = { x: 0, y: 0 }; }
     if (wasTap && e.type === 'pointerup') {
-      const target = document.elementFromPoint(e.clientX, e.clientY);
-      const node = target && target.closest && target.closest('.node');
-      if (node) onSelect(node.dataset.id);
+      vel = { x: 0, y: 0 };
+      const hit = hitTest(e.clientX, e.clientY);
+      if (hit) onSelect(hit); else if (selected) onClear();
     }
   };
-  svg.addEventListener('pointerup', up);
-  svg.addEventListener('pointercancel', up);
-  svg.addEventListener('wheel', (e) => {
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { par.tx = 0; par.ty = 0; } });
+  canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    zoomAt(view.k * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+    goal.k = clamp(goal.k * Math.exp(-e.deltaY * .0015), .25, 3);
+    lastInput = performance.now(); wake();
   }, { passive: false });
 
-  function zoomAt(k, cx, cy) {
-    k = Math.max(0.2, Math.min(4, k));
-    const rect = container.getBoundingClientRect();
-    const ox = cx - rect.left - rect.width / 2, oy = cy - rect.top - rect.height / 2;
-    view.x = ox - (ox - view.x) * (k / view.k);
-    view.y = oy - (oy - view.y) * (k / view.k);
-    view.k = k;
-    apply();
+  function hitTest(cx, cy) {
+    const rect = canvas.getBoundingClientRect();
+    const x = cx - rect.left, y = cy - rect.top;
+    let best = null, bestZ = Infinity;
+    for (const n of nodes.values()) {
+      if (n.a < .3) continue;
+      const Q = project(n.x, n.y, n.z);
+      const r = n.r * Q.f * cam.k + 10;
+      if (Math.hypot(Q.sx - x, Q.sy - y) < r && Q.z < bestZ) { best = n.id; bestZ = Q.z; }
+    }
+    return best;
   }
 
-  window.addEventListener('resize', apply);
+  // gyroscope : incliner le téléphone fait pivoter légèrement la scène
+  function onOrient(e) {
+    if (e.gamma == null) return;
+    par.tx = clamp(e.gamma / 25, -1.2, 1.2);
+    par.ty = clamp((e.beta - 45) / 30, -1, 1);
+    lastInput = performance.now();
+  }
+  function askMotion() {
+    if (askedMotion) return;
+    askedMotion = true;
+    const D = window.DeviceOrientationEvent;
+    if (!D) return;
+    if (typeof D.requestPermission === 'function') {
+      D.requestPermission().then((s) => { if (s === 'granted') window.addEventListener('deviceorientation', onOrient); }).catch(() => {});
+    } else window.addEventListener('deviceorientation', onOrient);
+  }
 
   return {
-    render,
-    zoom: (f) => { const r = container.getBoundingClientRect(); zoomAt(view.k * f, r.left + r.width / 2, r.top + r.height / 2); },
-    fit: () => bounds && fitTo(bounds, 60),
+    setData,
+    select(id) { selected = id; computeNeighbors(); frame(); wake(); },
+    clear() { selected = null; computeNeighbors(); frame(); wake(); },
+    focusGroup(id) { focusGroup = id; selected = null; computeNeighbors(); frame(); wake(); },
+    zoom(f) { goal.k = clamp(goal.k * f, .25, 3); wake(); },
+    fit() { frame(); },
+    refreshTheme() { readTheme(); wake(); },
+    wake,
   };
 }

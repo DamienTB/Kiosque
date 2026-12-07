@@ -3,12 +3,12 @@
 import { createCloud } from './graph.js';
 
 const KEY = 'cercles';
-const COLORS = ['#b8502a', '#2f7d5b', '#3a6ea5', '#8a3a52', '#9a6a12', '#5b4fa3', '#2a8a8a', '#a5473a', '#4f7a2a'];
+const COLORS = ['#ff7a59', '#22c38e', '#4c8dff', '#c264f2', '#f5a524', '#19b8c4', '#ff5c8a', '#7bc043', '#8f7dff'];
 
 /* ---------- données ---------- */
 const blank = () => ({
   version: 1, people: [], groups: [], links: [],
-  settings: { morning: '08:00', evening: '21:00', staleDays: 45 },
+  settings: { morning: '08:00', evening: '21:00', staleDays: 45, theme: 'auto' },
 });
 let state = load();
 function load() {
@@ -107,7 +107,7 @@ const colorOf = (p) => {
   const g = state.groups.find((x) => p.groups.includes(x.id));
   if (g) return g.color;
   if (p.ring === 2) { const h = hubOf(p); if (h !== p) return colorOf(h); }
-  return p.ring === 0 ? 'var(--accent)' : '#8f877a';
+  return p.ring === 0 ? '#7c6cff' : '#8b90aa';
 };
 const avatar = (p, big) => `<span class="avatar${big ? ' big' : ''}${p.ring === 2 ? ' r2' : ''}" style="--c:${colorOf(p)}" data-action="open" data-id="${p.id}">${esc(initials(p.name))}</span>`;
 
@@ -179,13 +179,20 @@ function renderToday() {
   const seenToday = state.people.filter((p) => p.lastSeen === today() && p.ring > 0);
 
   const html = `
-    <p class="hello">${evening ? 'Bonsoir' : 'Bonjour'}${me ? ' ' + esc(me.name) : ''}.
-      ${agenda.length + follow.length ? `Voici les nouvelles de tes proches.` : `Rien de prévu chez tes proches ces jours-ci.`}</p>
+    <div class="hero">
+      <h1>${evening ? 'Bonsoir' : 'Bonjour'}${me ? ` <span>${esc(me.name)}</span>` : ''}</h1>
+      <p>${agenda.length + follow.length ? 'Voici les nouvelles de tes proches.' : 'Rien de prévu chez tes proches ces jours-ci.'}</p>
+      <div class="stats">
+        <div class="stat"><b>${agenda.length}</b><span>cette semaine</span></div>
+        <div class="stat"><b>${follow.length}</b><span>à demander</span></div>
+        <div class="stat"><b>${state.people.filter((p) => p.ring > 0).length}</b><span>proches suivis</span></div>
+      </div>
+    </div>
 
     ${evening ? eveningCard(seenToday) : ''}
 
     <h2 class="section">Je vais voir…</h2>
-    <input type="search" id="meet-search" placeholder="Qui vas-tu voir ? (prénom)" autocomplete="off">
+    <div class="search-box"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="meet-search" placeholder="Qui vas-tu voir ? (prénom)" autocomplete="off"></div>
     <div id="meet-results"></div>
 
     <h2 class="section">Au programme <small>7 prochains jours</small></h2>
@@ -206,11 +213,12 @@ function renderToday() {
 }
 function eveningCard(seen) {
   return `
-    <h2 class="section">Qu'as-tu appris aujourd'hui ?</h2>
+    <h2 class="section">Ce soir</h2>
     <div class="card evening">
-      <p style="margin:0 0 8px;line-height:1.45">Un collègue t'a parlé de ses vacances, une amie de son nouveau boulot ? Note-le tant que c'est frais.</p>
+      <h3>Qu'as-tu appris aujourd'hui ?</h3>
+      <p style="margin:0 0 8px;line-height:1.45;opacity:.92">Un collègue t'a parlé de ses vacances, une amie de son nouveau boulot ? Note-le tant que c'est frais.</p>
       ${seen.length ? `<div class="muted small">Tu as vu aujourd'hui :</div><div class="seen-list">${seen.map((p) => `<button class="chip" style="--c:${colorOf(p)}" data-action="capture" data-id="${p.id}"><span class="dot"></span>${esc(p.name)}</button>`).join('')}</div>` : ''}
-      <div class="row" style="margin-top:12px"><button class="btn primary" data-action="capture">Noter quelque chose</button></div>
+      <div class="row" style="margin-top:12px"><button class="btn" data-action="capture">Noter quelque chose</button></div>
     </div>`;
 }
 function renderMeetResults(q) {
@@ -252,7 +260,7 @@ function renderPeople() {
     <div class="search"><input type="search" id="people-search" placeholder="Chercher un prénom, un mot…" value="${esc(peopleQuery)}"></div>
     <div class="row" style="margin:4px 0 8px"><button class="btn" data-action="new-person">Ajouter une personne</button>
       <button class="btn ghost" data-action="quick-import">Saisie rapide</button></div>
-    ${sections.map(([title, list, c]) => `<h2 class="section"><span>${c ? `<span class="tag" style="--c:${c}">●</span>` : ''}${esc(title)}</span><small>${list.length}</small></h2>
+    ${sections.map(([title, list, c]) => `<h2 class="section"><span>${c ? `<span class="gdot" style="--c:${c}"></span>` : ''}${esc(title)}</span><small>${list.length}</small></h2>
       <div class="card" style="padding:4px 14px">${list.sort((a, b) => a.name.localeCompare(b.name, 'fr')).map(row).join('')}</div>`).join('')
       || '<p class="empty">Personne pour l\'instant.</p>'}`;
   const input = document.getElementById('people-search');
@@ -260,17 +268,58 @@ function renderPeople() {
 }
 
 /* ---------- nuage ---------- */
-let cloud = null, cloudFocus = null, cloudDirty = true;
+let cloud = null, cloudFocus = null, cloudDirty = true, cloudSel = null, trail = [];
 function renderCloud() {
   if (currentTab !== 'cloud') { cloudDirty = true; return; }
-  if (!cloud) cloud = createCloud(document.getElementById('cloud'), { onSelect: openPerson });
+  if (!cloud) cloud = createCloud(document.getElementById('cloud'), { onSelect: (id) => hop(id), onClear: () => unfocus() });
   const groups = state.groups.filter((g) => state.people.some((p) => p.ring === 1 && p.groups.includes(g.id)));
   document.getElementById('cloud-filters').innerHTML =
     `<button class="chip" data-action="focus" data-id="" aria-pressed="${!cloudFocus}">Tout le monde</button>` +
-    groups.map((g) => `<button class="chip" style="--c:${g.color}" data-action="focus" data-id="${g.id}" aria-pressed="${cloudFocus === g.id}">${esc(g.name)}</button>`).join('');
+    groups.map((g) => `<button class="chip" style="--c:${g.color}" data-action="focus" data-id="${g.id}" aria-pressed="${cloudFocus === g.id}"><span class="dot" style="background:#fff;opacity:.9"></span>${esc(g.name)}</button>`).join('');
   const view = { ...state, people: state.people.map((p) => ({ ...p, alert: hasNews(p) })) };
-  cloud.render(view, { focus: cloudFocus });
+  if (cloudSel && !person(cloudSel)) { cloudSel = null; trail = []; }
+  cloud.setData(view, { focus: cloudFocus, colorOf });
+  if (cloudSel) cloud.select(cloudSel);
+  renderFocusCard();
   cloudDirty = false;
+}
+// voisins d'une personne dans le nuage : ses proches, puis ses collègues / amis du même groupe
+function neighborsOf(p) {
+  const out = relativesOf(p).map((r) => r.other);
+  if (p.ring === 1) out.push(...state.people.filter((q) => q.id !== p.id && q.ring === 1 && q.groups.some((g) => p.groups.includes(g))));
+  if (p.ring === 0) out.push(...state.people.filter((q) => q.id !== p.id && q.ring < 2));
+  return [...new Map(out.map((q) => [q.id, q])).values()];
+}
+function hop(id) {
+  if (!person(id)) return;
+  if (cloudSel && cloudSel !== id) trail.push(cloudSel);
+  if (!cloudSel) trail = [];
+  trail = trail.filter((x) => x !== id).slice(-6);
+  cloudSel = id;
+  cloud.select(id);
+  renderFocusCard();
+}
+function unfocus() {
+  cloudSel = null; trail = [];
+  cloud && cloud.clear();
+  renderFocusCard();
+}
+function renderFocusCard() {
+  const box = document.getElementById('focus-card');
+  const p = cloudSel && person(cloudSel);
+  if (!p) { box.hidden = true; return; }
+  const pts = talkingPoints(p).slice(0, 3);
+  const nb = neighborsOf(p);
+  box.hidden = false;
+  box.innerHTML = `
+    ${trail.length ? `<div class="trail"><button data-action="trail-back">‹ Retour</button>${trail.map((id) => person(id)).filter(Boolean).map((q) => `<button data-action="hop" data-id="${q.id}">${esc(q.name)}</button>›`).join('')}<b>${esc(p.name)}</b></div>` : ''}
+    <div class="head">${avatar(p, true)}
+      <div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(subtitle(p))}${p.lastSeen ? ` · vu(e) ${rel(daysFrom(p.lastSeen))}` : ''}</div></div>
+      <button class="btn small primary" data-action="open" data-id="${p.id}">Fiche</button>
+      <button class="icon-btn" data-action="unfocus" aria-label="Fermer" style="width:34px;height:34px;border-radius:12px"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    ${p.ring > 0 && pts.length ? `<div style="margin-top:10px">${pointsHtml(pts)}</div>` : ''}
+    ${nb.length ? `<div class="hop">${nb.map((q) => `<button class="chip" style="--c:${colorOf(q)}" data-action="hop" data-id="${q.id}"><span class="dot"></span>${esc(q.name)}</button>`).join('')}</div>` : ''}`;
 }
 
 /* ---------- fiche d'une personne ---------- */
@@ -390,6 +439,9 @@ function settingsSheet() {
   return `
     <div class="sheet-head"><div class="grow"><h1>Réglages</h1></div>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+
+    <h3>Apparence</h3>
+    <div class="seg">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([k, l]) => `<button type="button" data-action="theme" data-id="${k}" aria-pressed="${(s.theme || 'auto') === k}">${l}</button>`).join('')}</div>
 
     <h3>Groupes</h3>
     <div class="card">
@@ -544,11 +596,31 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
 }
 
+/* ---------- thème ---------- */
+const media = window.matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => state.settings.theme === 'dark' || (state.settings.theme !== 'light' && media.matches);
+const nextTheme = () => (isDark() ? 'light' : 'dark');
+function applyTheme() {
+  const t = state.settings.theme;
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', isDark() ? '#0a0d1a' : '#f3f4fa'));
+  const btn = document.getElementById('theme-btn');
+  if (btn) btn.innerHTML = isDark()
+    ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>';
+  if (cloud) cloud.refreshTheme();
+}
+media.addEventListener?.('change', applyTheme);
+applyTheme();
+
 /* ---------- navigation ---------- */
 let currentTab = 'today';
 function showTab(tab) {
   currentTab = tab;
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== tab; });
+  document.body.classList.toggle('on-cloud', tab === 'cloud');
+  if (tab === 'cloud' && cloud) cloud.wake();
   document.querySelectorAll('.tabbar button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
   if (tab === 'cloud' && cloudDirty) renderCloud();
   window.scrollTo(0, 0);
@@ -603,7 +675,11 @@ const actions = {
     if (cloudFocus === id) cloudFocus = null;
     save();
   },
-  focus: (id) => { cloudFocus = id || null; renderCloud(); },
+  focus: (id) => { cloudFocus = id || null; cloudSel = null; trail = []; renderCloud(); },
+  hop: (id) => hop(id),
+  unfocus: () => unfocus(),
+  'trail-back': () => { const prev = trail.pop(); if (prev && person(prev)) { cloudSel = prev; cloud.select(prev); renderFocusCard(); } },
+  theme: (t) => { state.settings.theme = t || nextTheme(); applyTheme(); save(); },
   'zoom-in': () => cloud && cloud.zoom(1.3),
   'zoom-out': () => cloud && cloud.zoom(1 / 1.3),
   fit: () => cloud && cloud.fit(),

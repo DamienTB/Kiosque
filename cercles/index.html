@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Cercles</title>
   <meta name="description" content="Les gens qui comptent, et de quoi leur parler.">
-  <meta name="theme-color" content="#f5efe4" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#181614" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f3f4fa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0d1a" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -15,12 +15,15 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo">Cercles</span>
-      <span class="date" id="today-date"></span>
+      <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/></svg></span>
+      <div><div class="logo">Cercles</div><div class="date" id="today-date"></div></div>
     </div>
+    <div class="top-actions">
+    <button class="icon-btn" id="theme-btn" data-action="theme" aria-label="Changer de thème"></button>
     <button class="icon-btn" data-action="settings" aria-label="Réglages">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
     </button>
+    </div>
   </header>
 
   <main>
@@ -29,6 +32,7 @@
     <section class="view view-cloud" id="view-cloud" data-view="cloud" hidden>
       <div class="cloud-filters" id="cloud-filters"></div>
       <div class="cloud" id="cloud"></div>
+      <div class="focus-card" id="focus-card" hidden></div>
       <div class="cloud-tools">
         <button class="icon-btn" data-action="zoom-in" aria-label="Zoomer"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
         <button class="icon-btn" data-action="zoom-out" aria-label="Dézoomer"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
