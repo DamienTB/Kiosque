@@ -1,28 +1,108 @@
 /* Cercles : les gens qui comptent, ce qu'ils t'ont raconté, et de quoi leur parler la prochaine fois.
-   Tout reste sur le téléphone (localStorage) ; une sauvegarde se fait en exportant un fichier. */
+   Les données sont dans la base privée de l'artefact (lecture et écriture réservées au propriétaire) :
+   Claude peut y déposer ce que tu lui dictes depuis n'importe quelle conversation. */
 import { createCloud } from './graph.js';
 
-const KEY = 'cercles';
 const COLORS = ['#ff7a59', '#22c38e', '#4c8dff', '#c264f2', '#f5a524', '#19b8c4', '#ff5c8a', '#7bc043', '#8f7dff'];
 
 /* ---------- données ---------- */
 const blank = () => ({
   version: 1, people: [], groups: [], links: [],
-  settings: { morning: '08:00', evening: '21:00', staleDays: 45, theme: 'auto' },
+  settings: { morning: '08:00', evening: '21:00', staleDays: 45, appUrl: '' },
 });
-let state = load();
-function load() {
-  try {
-    const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && Array.isArray(s.people)) return { ...blank(), ...s, settings: { ...blank().settings, ...s.settings } };
-  } catch { /* données illisibles : on repart de zéro */ }
-  return blank();
+let state = blank();
+let inbox = [];                 // textes dictés à Claude, en attente d'intégration
+let loadState = 'loading';      // loading | ready | nodb | slow
+const use = (n) => (window.claude && window.claude.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null));
+let db = null;
+const caps = {};
+
+/* chaque personne, groupe et lien est un document ; on n'écrit que ce qui a changé */
+const saved = new Map();        // chemin -> JSON tel qu'il est en base
+let queue = Promise.resolve();
+const enqueue = (fn) => { queue = queue.then(fn).catch((e) => { toast(e && e.code === 'quota_exceeded' ? 'Base pleine : supprime des notes anciennes' : "Échec de l'enregistrement, réessaie"); }); };
+function docsOf(st) {
+  const m = new Map();
+  st.people.forEach((p) => m.set('people/' + p.id, p));
+  st.groups.forEach((g) => m.set('groups/' + g.id, g));
+  st.links.forEach((l) => m.set('links/' + l.id, l));
+  m.set('meta/settings', st.settings);
+  return m;
 }
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(state));
   renderAll();
+  if (!db || loadState !== 'ready') return;
+  const want = docsOf(state);
+  for (const [path, data] of want) {
+    const j = JSON.stringify(data);
+    if (saved.get(path) !== j) { saved.set(path, j); enqueue(() => db.doc(path).set(JSON.parse(j))); }
+  }
+  for (const path of [...saved.keys()]) {
+    if (!want.has(path) && /^(people|groups|links)\//.test(path)) { saved.delete(path); enqueue(() => db.doc(path).delete()); }
+  }
 }
-if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+const remote = { people: null, groups: null, links: null, settings: null };
+function normPerson(p, id) {
+  return { name: '?', ring: 1, groups: [], birthday: '', info: '', topics: [], events: [], notes: [], lastSeen: '', created: today(), ...p, id };
+}
+function rebuild() {
+  if (!remote.people || !remote.groups || !remote.links || !remote.settings) return;
+  state = {
+    ...blank(),
+    people: [...remote.people].map(([id, p]) => normPerson(structuredClone(p), id)).sort((a, b) => a.id.localeCompare(b.id)),
+    groups: [...remote.groups].map(([id, g]) => ({ color: '#8f7dff', ...structuredClone(g), id })),
+    links: [...remote.links].map(([id, l]) => ({ ...structuredClone(l), id })),
+    settings: { ...blank().settings, ...structuredClone(remote.settings) },
+  };
+  state.people.forEach((p) => p.notes.sort((a, b) => (b.date || '').localeCompare(a.date || '')));
+  if (loadState !== 'ready') { loadState = 'ready'; start(); } else renderAll();
+}
+function subscribe(coll) {
+  db.collection(coll).onSnapshot((snap) => {
+    const m = new Map(snap.docs.map((d) => [d.id, d.data()]));
+    if (coll === 'inbox') {
+      inbox = [...m].map(([id, d]) => ({ id, text: String(d.text || ''), created: String(d.created || '') })).filter((x) => x.text).sort((a, b) => a.created.localeCompare(b.created));
+      renderAll(); return;
+    }
+    for (const k of [...saved.keys()]) if (k.startsWith(coll + '/') && !m.has(k.slice(coll.length + 1))) saved.delete(k);
+    m.forEach((v, id) => saved.set(coll + '/' + id, JSON.stringify(v)));
+    remote[coll] = m;
+    rebuild();
+  }, () => { if (loadState !== 'ready') { loadState = 'nodb'; renderAll(); } else toast('Connexion aux données perdue'); });
+}
+async function init() {
+  renderAll();
+  for (let i = 0; i < 30 && !(window.claude && window.claude.use); i++) await new Promise((r) => setTimeout(r, 100));
+  const [d, dict, smp, dl] = await Promise.all(['db', 'dictation', 'sample', 'downloads'].map(use));
+  db = d; caps.dictation = dict; caps.sample = smp; caps.downloads = dl;
+  if (!db) { loadState = 'nodb'; renderAll(); return; }
+  setTimeout(() => { if (loadState === 'loading') { loadState = 'slow'; renderAll(); } }, 10000);
+  ['people', 'groups', 'links', 'inbox'].forEach(subscribe);
+  db.doc('meta/settings').onSnapshot((snap) => {
+    const v = snap.exists ? snap.data() : {};
+    if (snap.exists) saved.set('meta/settings', JSON.stringify(v));
+    remote.settings = v;
+    rebuild();
+  }, () => {});
+}
+
+/* petite boîte de confirmation (les confirm() du navigateur sont bloqués ici) */
+function ask(message, ok = 'Confirmer') {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'ask';
+    box.innerHTML = `<div class="ask-card" role="alertdialog" aria-modal="true"><p></p><div class="row" style="justify-content:flex-end"><button class="btn ghost" value="0">Annuler</button><button class="btn primary" value="1"></button></div></div>`;
+    box.querySelector('p').textContent = message;
+    box.querySelector('button[value="1"]').textContent = ok;
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b && e.target !== box) return;
+      box.remove(); resolve(b ? b.value === '1' : false);
+    });
+    document.body.appendChild(box);
+    box.querySelector('button[value="1"]').focus();
+  });
+}
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const person = (id) => state.people.find((p) => p.id === id);
@@ -156,6 +236,13 @@ function pointsHtml(points, withWho) {
 
 /* ---------- vue « Aujourd'hui » ---------- */
 function renderToday() {
+  const view = document.getElementById('view-today');
+  if (loadState !== 'ready') {
+    view.innerHTML = `<div class="hero"><h1>Cercles</h1><p>${loadState === 'nodb'
+      ? 'Tes données ne sont pas accessibles ici. Ouvre Cercles depuis claude.ai ou l\'app Claude, connecté à ton compte.'
+      : loadState === 'slow' ? 'Les données mettent du temps à arriver… vérifie ta connexion.' : 'Chargement de tes cercles…'}</p></div>`;
+    return;
+  }
   const me = state.people.find((p) => p.ring === 0);
   const now = new Date();
   const evening = now.getHours() >= 17;
@@ -191,6 +278,15 @@ function renderToday() {
 
     ${evening ? eveningCard(seenToday) : ''}
 
+    <div class="row" style="margin-top:16px"><button class="btn primary grow" data-action="dictate"><svg viewBox="0 0 24 24" style="width:18px;height:18px;vertical-align:-3px;margin-right:6px"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>Raconter ce que j'ai appris</button></div>
+
+    ${inbox.length ? `<div class="card inbox" style="margin-top:14px">
+      <div class="row"><div class="grow"><b>${inbox.length} message${inbox.length > 1 ? 's' : ''} dicté${inbox.length > 1 ? 's' : ''} à Claude</b>
+        <div class="muted small">${esc(inbox[0].text.slice(0, 90))}${inbox[0].text.length > 90 ? '…' : ''}</div></div>
+        <button class="btn small primary" data-action="inbox-open">Intégrer</button></div>
+      <button class="btn small ghost" data-action="inbox-drop" style="margin-top:6px">Ignorer</button>
+    </div>` : ''}
+
     <h2 class="section">Je vais voir…</h2>
     <div class="search-box"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="meet-search" placeholder="Qui vas-tu voir ? (prénom)" autocomplete="off"></div>
     <div id="meet-results"></div>
@@ -209,7 +305,7 @@ function renderToday() {
 
     ${evening ? '' : eveningCard(seenToday)}
   `;
-  document.getElementById('view-today').innerHTML = html;
+  view.innerHTML = html;
 }
 function eveningCard(seen) {
   return `
@@ -225,7 +321,8 @@ function renderMeetResults(q) {
   const box = document.getElementById('meet-results');
   if (!box) return;
   if (!q.trim()) { box.innerHTML = ''; return; }
-  const found = state.people.filter((p) => norm(p.name).includes(norm(q))).slice(0, 4);
+  const found = state.people.filter((p) => norm(p.name).includes(norm(q)))
+    .sort((a, b) => (norm(b.name).startsWith(norm(q)) - norm(a.name).startsWith(norm(q))) || a.ring - b.ring).slice(0, 4);
   box.innerHTML = found.map((p) => `
     <div class="card" style="margin-top:10px">
       <div class="row" style="margin-bottom:6px">${avatar(p)}<div class="grow"><span class="who" data-action="open" data-id="${p.id}" style="font-weight:700">${esc(p.name)}</span><div class="muted small">${esc(subtitle(p))}</div></div></div>
@@ -413,7 +510,7 @@ function captureSheet() {
   const p = captureFor && person(captureFor);
   const names = state.people.filter((x) => x.ring > 0).map((x) => `<option value="${esc(x.name)}">`).join('');
   return `
-    <div class="sheet-head"><div class="grow"><h1>Qu'as-tu appris ?</h1><div class="sub">Une nouvelle, un projet, un souci, un prénom…</div></div>
+    <div class="sheet-head"><div class="grow"><h1>Qu'as-tu appris ?</h1><div class="sub">Une nouvelle, un projet, un souci, un prénom… <a href="#" data-action="dictate">ou raconte tout d'un coup</a></div></div>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <form data-form="capture">
       <label class="field"><span>Qui ?</span><input type="text" name="who" list="cap-names" value="${p ? esc(p.name) : ''}" placeholder="Prénom" required autocomplete="off"><datalist id="cap-names">${names}</datalist></label>
@@ -433,6 +530,127 @@ function captureSheet() {
     </form>`;
 }
 
+/* ---------- raconter : dictée, puis Claude range tout ---------- */
+let dict = null;     // { text, items, busy, inboxIds, error }
+let mic = null;      // { state, partial }
+const KIND = { note: ['Nouvelle', '#4c8dff'], topic: ['À aborder', '#f5a524'], event: ['Événement', '#19b8c4'], birthday: ['Anniversaire', '#ff5c8a'], seen: ['Vu(e)', '#22c38e'], info: ['À savoir', '#8f7dff'], person: ['Nouvelle personne', '#c264f2'] };
+function dictSheet() {
+  const d = dict;
+  const listening = mic && mic.state === 'listening';
+  return `
+    <div class="sheet-head"><div class="grow"><h1>Raconte-moi</h1><div class="sub">Tout ce que tu as appris aujourd'hui, en vrac : Claude le range pour toi et tu valides.</div></div>
+      <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <textarea id="dict-text" style="min-height:150px" placeholder="Ex. Déjeuner avec Alexandre : sa fille Léa a son spectacle de danse samedi, il se fait opérer du genou le 15. Sarah et son mari ont trouvé une maison à Nantes.">${esc(d.text)}</textarea>
+    <p class="muted small" id="dict-partial" style="margin:6px 2px;min-height:1em">${mic && mic.partial ? esc(mic.partial) : ''}</p>
+    <div class="row" style="margin-top:10px">
+      ${caps.dictation ? `<button class="btn ${listening ? 'primary' : ''}" data-action="mic"><svg viewBox="0 0 24 24" style="width:18px;height:18px;vertical-align:-3px;margin-right:6px"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>${listening ? 'J\'écoute… (toucher pour arrêter)' : 'Dicter'}</button>` : ''}
+      <span class="grow"></span>
+      <button class="btn primary" data-action="analyse" ${d.busy || !caps.sample ? 'disabled' : ''}>${d.busy ? 'Claude réfléchit…' : 'Ranger avec Claude'}</button>
+    </div>
+    ${!caps.sample ? '<p class="muted small">Claude n\'est pas joignable depuis cette vue : utilise « Noter » pour saisir à la main.</p>' : ''}
+    ${!caps.dictation ? '<p class="muted small">Astuce : le micro du clavier de ton téléphone marche aussi dans cette zone.</p>' : ''}
+    ${d.error ? `<p class="small" style="color:#e5484d">${esc(d.error)}</p>` : ''}
+    ${d.items ? `<h3>Ce que Claude a compris</h3>
+      ${d.items.length ? `<div class="card"><ul class="items">${d.items.map((c, i) => `<li><label class="check grow" style="align-items:flex-start"><input type="checkbox" data-change="${i}" ${c.off ? '' : 'checked'}>
+          <span><span class="tag" style="--c:${(KIND[c.type] || KIND.note)[1]}">${esc((KIND[c.type] || KIND.note)[0])}</span><b>${esc(c.person)}</b>${findByName(c.person) ? '' : ' <span class="muted small">(nouveau)</span>'}<br><span class="what">${esc(c.summary || c.text || '')}</span>${c.date ? ` <span class="muted small">· ${esc(fmtDay(c.date))}</span>` : ''}</span></label></li>`).join('')}</ul></div>
+      <button class="btn primary" data-action="apply-changes">Enregistrer la sélection</button>` : '<p class="empty">Rien de précis à ranger dans ce texte.</p>'}` : ''}`;
+}
+function toggleMic() {
+  const d = caps.dictation;
+  if (!d) return;
+  if (mic && mic.state === 'listening') { d.stop().catch(() => {}); return; }
+  if (!mic) {
+    mic = { state: 'idle', partial: '' };
+    d.onPartial(({ text }) => { mic.partial = text; const p = sheetEl.querySelector('#dict-partial'); if (p) p.textContent = text; });
+    d.onFinal(({ text }) => {
+      const t = sheetEl.querySelector('#dict-text');
+      if (t) { t.value = (t.value ? t.value.replace(/\s*$/, ' ') : '') + text; dict.text = t.value; }
+      mic.partial = '';
+    });
+    d.onState(({ state: st }) => { mic.state = st; mic.partial = ''; if (sheetRender === dictSheet) refreshSheet(); });
+  }
+  d.start().catch((e) => { toast(e && e.code === 'not_granted' ? 'Micro refusé : tape ton texte' : 'Le micro ne démarre pas'); });
+}
+const VALID = ['note', 'topic', 'event', 'birthday', 'seen', 'info', 'person'];
+async function analyse() {
+  const t = sheetEl.querySelector('#dict-text');
+  if (t) dict.text = t.value;
+  const text = dict.text.trim();
+  if (!text || !caps.sample || dict.busy) return;
+  dict.busy = true; dict.error = ''; refreshSheet();
+  const me = state.people.filter((p) => p.ring === 0).map((p) => p.name).join(' et ') || "l'utilisateur";
+  const known = state.people.map((p) => `- ${p.name} (${p.ring === 0 ? 'au centre' : p.ring === 1 ? 'niveau 1' : 'niveau 2'} ; ${subtitle(p)})`).join('\n') || '(personne pour l\'instant)';
+  const prompt = `Tu aides ${me} à tenir un carnet de ses proches pour se souvenir de ce qu'ils racontent.
+Aujourd'hui : ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} (${today()}).
+Groupes : ${state.groups.map((g) => g.name).join(', ') || 'aucun'}.
+Personnes connues :
+${known}
+
+Texte dicté (peut contenir des fautes de transcription vocale) :
+"""
+${text}
+"""
+
+Transforme ce texte en changements à enregistrer. Réponds UNIQUEMENT avec un objet JSON {"changes":[...]}, chaque changement ayant :
+- "type" : "note" (une nouvelle, un fait raconté), "topic" (sujet à aborder la prochaine fois), "event" (quelque chose de daté à venir ou passé : examen, opération, voyage, naissance…), "birthday", "seen" (l'utilisateur a vu ou parlé à la personne), "info" (fait durable : métier, passion, prénom d'un enfant, allergie…), "person" (nouvelle personne sans autre information)
+- "person" : le nom EXACT d'une personne connue quand c'est elle (corrige l'orthographe approximative de la dictée) ; sinon le prénom de la nouvelle personne, ou une description comme "Fille d'Alexandre" si le prénom n'est pas dit
+- "text" : le contenu, court, en français, à la 3e personne (pas pour "seen" ni "person")
+- "date" : "AAAA-MM-JJ" pour event (obligatoire, calcule les dates relatives comme « jeudi » ou « dans 15 jours ») et pour seen/note si une date est dite
+- "birthday" : "JJ/MM" ou "JJ/MM/AAAA" pour le type birthday
+- pour une NOUVELLE personne seulement : "ring" (1 si l'utilisateur la connaît lui-même, 2 si c'est un proche d'une personne connue), "relation_of" (nom exact de la personne connue dont elle est proche), "relation" (mari, fille, copain, collègue…), "group" (nom d'un groupe existant si c'est évident)
+- "summary" : une phrase courte qui résume le changement pour l'utilisateur
+Rattache chaque information à la personne qu'elle concerne : la fille d'Alexandre passe un examen → event sur la fille (créée si besoin avec relation_of Alexandre). Ajoute un "seen" pour chaque personne que l'utilisateur dit avoir vue ou eue au téléphone. N'invente rien.`;
+  try {
+    let out;
+    if (typeof caps.sample.json === 'function') out = await caps.sample.json(prompt, { modelTier: 'default' });
+    else { const r = await caps.sample(prompt, { modelTier: 'default' }); out = JSON.parse((r.text.match(/\{[\s\S]*\}/) || ['{}'])[0]); }
+    const list = Array.isArray(out && out.changes) ? out.changes : [];
+    dict.items = list.filter((c) => c && VALID.includes(c.type) && typeof c.person === 'string' && c.person.trim())
+      .map((c) => ({ type: c.type, person: String(c.person).trim(), text: String(c.text || ''), summary: String(c.summary || ''),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(c.date || '') ? c.date : '', birthday: String(c.birthday || ''), ring: c.ring === 2 ? 2 : c.ring === 1 ? 1 : 0,
+        relation_of: String(c.relation_of || ''), relation: String(c.relation || ''), group: String(c.group || '') }));
+  } catch (e) {
+    dict.error = e && e.code === 'rate_limited' ? 'Claude est très sollicité, réessaie dans un moment.' : e && e.code === 'not_granted' ? 'Tu as refusé que la page interroge Claude.' : "Claude n'a pas pu analyser le texte. Réessaie, ou note à la main.";
+  }
+  dict.busy = false;
+  if (sheetRender === dictSheet) refreshSheet();
+}
+function applyChange(c) {
+  let p = findByName(c.person);
+  if (!p) {
+    const ring = c.ring || (c.relation_of ? 2 : 1);
+    const g = c.group && ring === 1 ? state.groups.find((x) => norm(x.name) === norm(c.group)) : null;
+    p = newPerson(c.person, ring, g ? [g.id] : []);
+  }
+  const o = c.relation_of && findByName(c.relation_of);
+  if (o && o.id !== p.id && !state.links.some((l) => (l.from === o.id && l.to === p.id) || (l.from === p.id && l.to === o.id))) {
+    state.links.push({ id: uid(), from: o.id, to: p.id, label: c.relation.toLowerCase() });
+  }
+  const text = c.text || c.summary;
+  if (c.type === 'note' && text) addNote(p, text, c.date || today());
+  if (c.type === 'topic' && text) p.topics.push({ id: uid(), text, done: false, created: today() });
+  if (c.type === 'event' && text) { if (c.date) p.events.push({ id: uid(), date: c.date, text, done: false }); else addNote(p, text, today()); }
+  if (c.type === 'birthday' && parseBirthday(c.birthday)) p.birthday = c.birthday;
+  if (c.type === 'seen') { const dt = c.date || today(); if (!p.lastSeen || dt > p.lastSeen) p.lastSeen = dt; }
+  if (c.type === 'info' && text) p.info = p.info ? `${p.info}\n${text}` : text;
+}
+function applySelected() {
+  const chosen = dict.items.filter((c) => !c.off);
+  // les nouvelles personnes d'abord, pour que les liens trouvent leur proche
+  chosen.sort((a, b) => (findByName(a.person) ? 1 : 0) - (findByName(b.person) ? 1 : 0) || (a.relation_of ? 1 : 0) - (b.relation_of ? 1 : 0));
+  chosen.forEach(applyChange);
+  save();
+  dict.inboxIds.forEach((id) => enqueue(() => db.doc('inbox/' + id).delete()));
+  toast(`${chosen.length} information${chosen.length > 1 ? 's' : ''} enregistrée${chosen.length > 1 ? 's' : ''}`);
+  dict = null; sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true;
+}
+// le texte à donner à Claude pour qu'il dépose les vocaux dans Cercles
+function claudePrompt() {
+  const url = state.settings.appUrl || '(lien de ton artefact Cercles)';
+  return `Mon carnet de proches est l'artefact Cercles : ${url}
+Quand je te raconte des nouvelles de mes proches (vocal ou texte), dépose le texte tel que je l'ai dit dans sa base de données, collection "inbox", un document par message : {"text": "<mon message>", "created": "<date et heure ISO>"}. Ne touche pas aux autres collections sauf si je te le demande. Confirme-moi en une phrase ; je validerai dans Cercles.`;
+}
+
 /* ---------- réglages ---------- */
 function settingsSheet() {
   const s = state.settings;
@@ -440,8 +658,12 @@ function settingsSheet() {
     <div class="sheet-head"><div class="grow"><h1>Réglages</h1></div>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 
-    <h3>Apparence</h3>
-    <div class="seg">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([k, l]) => `<button type="button" data-action="theme" data-id="${k}" aria-pressed="${(s.theme || 'auto') === k}">${l}</button>`).join('')}</div>
+    <h3>Dicter depuis Claude</h3>
+    <div class="card">
+      <p style="margin:0 0 10px;line-height:1.45">Envoie un vocal à Claude (« J'ai vu Alexandre, sa fille passe son bac blanc jeudi… ») : il le range dans Cercles et tu valides ici. Pour que Claude le sache dans toutes tes conversations, colle ce texte dans Réglages › Profil › Instructions de Claude, ou dans un Projet « Cercles ».</p>
+      <pre class="help" style="user-select:all">${esc(claudePrompt())}</pre>
+      <button class="btn" data-action="copy-prompt">Copier le texte</button>
+    </div>
 
     <h3>Groupes</h3>
     <div class="card">
@@ -467,7 +689,7 @@ function settingsSheet() {
 
     <h3>Sauvegarde</h3>
     <div class="card">
-      <p style="margin:0 0 10px;line-height:1.45">Tout est enregistré sur ce téléphone seulement. Exporte de temps en temps un fichier de sauvegarde (dans Fichiers, iCloud, Drive…) : il sert aussi à passer sur un autre appareil.</p>
+      <p style="margin:0 0 10px;line-height:1.45">Tes données sont dans ton espace Claude, lisibles par toi seul (même si tu partages un jour ce lien, les autres ne verraient rien). Tu peux en garder une copie dans un fichier.</p>
       <div class="row"><button class="btn" data-action="export">Exporter</button>
         <label class="btn">Importer<input type="file" accept="application/json,.json" data-field="import" hidden></label>
         <span class="grow"></span><button class="btn ghost danger" data-action="reset">Tout effacer</button></div>
@@ -537,7 +759,7 @@ function quickImport(text) {
 
 /* ---------- rappels (.ics) ---------- */
 function downloadIcs() {
-  const url = location.href.split('#')[0];
+  const url = state.settings.appUrl || 'https://claude.ai';
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
   const icsEsc = (s) => s.replace(/\\/g, '\\\\').replace(/[,;]/g, (c) => '\\' + c).replace(/\n/g, '\\n');
   const t = (hm) => hm.replace(':', '') + '00';
@@ -556,13 +778,11 @@ function downloadIcs() {
       `SUMMARY:${icsEsc('Anniversaire ' + de(p.name))}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:PT9H', `DESCRIPTION:${icsEsc('Anniversaire ' + de(p.name))}`, 'END:VALARM', 'END:VEVENT'].join('\r\n'));
   }
   const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Cercles//FR', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Cercles', ...ev, 'END:VCALENDAR'].join('\r\n');
-  download(new Blob([ics], { type: 'text/calendar' }), 'cercles-rappels.ics');
+  download(ics, 'cercles-rappels.ics');
 }
-function download(blob, name) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+function download(data, name) {
+  if (!caps.downloads) { toast("Le téléchargement n'est pas possible ici"); return; }
+  caps.downloads.save({ filename: name, data }).then(() => toast('Fichier enregistré'), (e) => { if (e && e.code !== 'declined') toast("Le fichier n'a pas pu être enregistré"); });
 }
 
 /* ---------- panneau ---------- */
@@ -578,6 +798,7 @@ function openSheet(fn) {
 }
 function refreshSheet() {
   if (!sheetRender || sheetEl.hidden) return;
+  if (sheetRender === dictSheet && dict) { const t = sheetEl.querySelector('#dict-text'); if (t) dict.text = t.value; }
   const top = sheetEl.scrollTop;
   sheetEl.innerHTML = sheetRender();
   sheetEl.scrollTop = top;
@@ -596,23 +817,10 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
 }
 
-/* ---------- thème ---------- */
-const media = window.matchMedia('(prefers-color-scheme: dark)');
-const isDark = () => state.settings.theme === 'dark' || (state.settings.theme !== 'light' && media.matches);
-const nextTheme = () => (isDark() ? 'light' : 'dark');
-function applyTheme() {
-  const t = state.settings.theme;
-  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-  else delete document.documentElement.dataset.theme;
-  document.querySelectorAll('meta[name=theme-color]').forEach((m) => m.setAttribute('content', isDark() ? '#0a0d1a' : '#f3f4fa'));
-  const btn = document.getElementById('theme-btn');
-  if (btn) btn.innerHTML = isDark()
-    ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
-    : '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>';
-  if (cloud) cloud.refreshTheme();
-}
-media.addEventListener?.('change', applyTheme);
-applyTheme();
+/* ---------- thème : celui de Claude ou du système ---------- */
+const refreshTheme = () => { if (cloud) cloud.refreshTheme(); };
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', refreshTheme);
+new MutationObserver(refreshTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
 /* ---------- navigation ---------- */
 let currentTab = 'today';
@@ -625,15 +833,22 @@ function showTab(tab) {
   if (tab === 'cloud' && cloudDirty) renderCloud();
   window.scrollTo(0, 0);
 }
+// une mise à jour qui arrive pendant qu'on écrit ne doit pas effacer la saisie
+const typingIn = (el) => {
+  const a = document.activeElement;
+  return !!(a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox');
+};
 function renderAll() {
   document.getElementById('today-date').textContent = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
   const q = document.getElementById('meet-search')?.value || '';
-  renderToday();
-  if (q) { const i = document.getElementById('meet-search'); i.value = q; renderMeetResults(q); }
-  renderPeople();
+  if (!typingIn(document.getElementById('view-today'))) {
+    renderToday();
+    if (q) { const i = document.getElementById('meet-search'); if (i) { i.value = q; renderMeetResults(q); } }
+  }
+  if (!typingIn(document.getElementById('view-people'))) renderPeople();
   cloudDirty = true;
   if (currentTab === 'cloud') renderCloud();
-  refreshSheet();
+  if (!typingIn(sheetEl)) refreshSheet();
 }
 
 /* ---------- actions ---------- */
@@ -658,18 +873,18 @@ const actions = {
   'topic-del': (id, item) => { const p = person(id); p.topics = p.topics.filter((x) => x.id !== item); save(); },
   'event-done': (id, item) => { const e = person(id).events.find((x) => x.id === item); e.done = true; save(); toast('Noté, nouvelles prises'); },
   'event-del': (id, item) => { const p = person(id); p.events = p.events.filter((x) => x.id !== item); save(); },
-  'note-del': (id, item) => { if (!confirm('Supprimer cette note ?')) return; const p = person(id); p.notes = p.notes.filter((x) => x.id !== item); save(); },
+  'note-del': async (id, item) => { if (!await ask('Supprimer cette note ?', 'Supprimer')) return; const p = person(id); p.notes = p.notes.filter((x) => x.id !== item); save(); },
   'link-del': (id) => { state.links = state.links.filter((l) => l.id !== id); save(); },
-  'delete-person': (id) => {
+  'delete-person': async (id) => {
     const p = person(id);
-    if (!confirm(`Supprimer ${p.name} et tout ce que tu as noté ?`)) return;
+    if (!await ask(`Supprimer ${p.name} et tout ce que tu as noté ?`, 'Supprimer')) return;
     state.people = state.people.filter((x) => x.id !== id);
     state.links = state.links.filter((l) => l.from !== id && l.to !== id);
     save(); sheetRender = null; closeSheet(); toast(`${p.name} supprimé(e)`);
   },
-  'group-del': (id) => {
+  'group-del': async (id) => {
     const g = group(id);
-    if (!confirm(`Supprimer le groupe « ${g.name} » ? Les personnes restent.`)) return;
+    if (!await ask(`Supprimer le groupe « ${g.name} » ? Les personnes restent.`, 'Supprimer')) return;
     state.groups = state.groups.filter((x) => x.id !== id);
     state.people.forEach((p) => { p.groups = p.groups.filter((x) => x !== id); });
     if (cloudFocus === id) cloudFocus = null;
@@ -679,17 +894,25 @@ const actions = {
   hop: (id) => hop(id),
   unfocus: () => unfocus(),
   'trail-back': () => { const prev = trail.pop(); if (prev && person(prev)) { cloudSel = prev; cloud.select(prev); renderFocusCard(); } },
-  theme: (t) => { state.settings.theme = t || nextTheme(); applyTheme(); save(); },
   'zoom-in': () => cloud && cloud.zoom(1.3),
   'zoom-out': () => cloud && cloud.zoom(1 / 1.3),
   fit: () => cloud && cloud.fit(),
   ics: () => downloadIcs(),
-  export: () => download(new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' }), `cercles-${today()}.json`),
-  reset: () => {
-    if (!confirm('Tout effacer ? Pense à exporter une sauvegarde avant.')) return;
-    if (!confirm('Vraiment tout effacer ?')) return;
-    state = blank(); save(); sheetEl.hidden = true; backdrop.hidden = true; sheetRender = null; start();
+  export: () => download(JSON.stringify(state, null, 1), `cercles-${today()}.json`),
+  reset: async () => {
+    if (!await ask('Tout effacer ? Pense à exporter une sauvegarde avant.', 'Continuer')) return;
+    if (!await ask('Vraiment tout effacer ? Cette action est définitive.', 'Tout effacer')) return;
+    state = { ...blank(), settings: state.settings }; save(); sheetEl.hidden = true; backdrop.hidden = true; sheetRender = null; start();
   },
+  'copy-prompt': () => {
+    navigator.clipboard?.writeText(claudePrompt()).then(() => toast('Copié : colle-le dans tes instructions Claude'), () => toast('Copie impossible : sélectionne le texte à la main'));
+  },
+  dictate: () => { dict = { text: '', items: null, busy: false, inboxIds: [] }; openSheet(dictSheet); },
+  'inbox-open': () => { dict = { text: inbox.map((x) => x.text).join('\n\n'), items: null, busy: false, inboxIds: inbox.map((x) => x.id) }; openSheet(dictSheet); analyse(); },
+  'inbox-drop': async () => { if (!await ask('Supprimer ces messages dictés sans les intégrer ?', 'Supprimer')) return; inbox.forEach((x) => enqueue(() => db.doc('inbox/' + x.id).delete())); },
+  mic: () => toggleMic(),
+  analyse: () => analyse(),
+  'apply-changes': () => applySelected(),
 };
 
 document.addEventListener('click', (e) => {
@@ -766,16 +989,16 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   const f = t.dataset && t.dataset.field;
   if (!f) return;
-  if (f === 'info') { person(t.dataset.id).info = t.value; localStorage.setItem(KEY, JSON.stringify(state)); toast('Enregistré'); return; }
+  if (f === 'info') { person(t.dataset.id).info = t.value; save(); toast('Enregistré'); return; }
   if (f === 'group-name' && t.value.trim()) { group(t.dataset.id).name = t.value.trim(); save(); }
   if (f === 'group-color') { group(t.dataset.id).color = t.value; save(); }
   if (f === 'morning' || f === 'evening') { state.settings[f] = t.value; save(); }
   if (f === 'staleDays') { state.settings.staleDays = Math.max(1, parseInt(t.value, 10) || 45); save(); }
   if (f === 'import' && t.files[0]) {
-    t.files[0].text().then((txt) => {
+    t.files[0].text().then(async (txt) => {
       const data = JSON.parse(txt);
       if (!Array.isArray(data.people)) throw new Error('format');
-      if (state.people.length && !confirm('Remplacer toutes les données actuelles par cette sauvegarde ?')) return;
+      if (state.people.length && !await ask('Remplacer toutes les données actuelles par cette sauvegarde ?', 'Remplacer')) return;
       state = { ...blank(), ...data, settings: { ...blank().settings, ...data.settings } };
       save(); sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true;
       toast(`${state.people.length} personnes importées`);
@@ -789,7 +1012,12 @@ function updateCaptureNew() {
   const v = f.who.value.trim();
   sheetEl.querySelector('#cap-new').hidden = !v || !!findByName(v);
 }
+document.addEventListener('change', (e) => {
+  const i = e.target.dataset && e.target.dataset.change;
+  if (i != null && dict && dict.items) dict.items[+i].off = !e.target.checked;
+});
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'dict-text' && dict) dict.text = e.target.value;
   if (e.target.name === 'who') updateCaptureNew();
   if (e.target.id === 'meet-search') renderMeetResults(e.target.value);
 });
@@ -803,9 +1031,8 @@ function start() {
   else if (h === '#nuage') showTab('cloud');
   else if (h === '#repertoire') showTab('people');
 }
-start();
+init();
 // au retour sur l'app (le lendemain par exemple), on remet « Aujourd'hui » à jour
 document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(); });
 window.addEventListener('hashchange', () => { if (location.hash === '#noter') actions.capture(); });
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});

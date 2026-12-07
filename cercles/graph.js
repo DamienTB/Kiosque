@@ -38,7 +38,7 @@ export function computeLayout(state) {
   const anchor = new Map(clusters.map((c) => [c.key, c]));
 
   const nodes = new Map();
-  center.forEach((p, i) => nodes.set(p.id, { p, x: (i - (center.length - 1) / 2) * 96, y: 0, fixed: true }));
+  center.forEach((p, i) => nodes.set(p.id, { p, x: (i - (center.length - 1) / 2) * 124, y: 0, fixed: true }));
 
   for (const p of ring1) {
     const cs = p.groups.map((id) => anchor.get(id)).filter(Boolean);

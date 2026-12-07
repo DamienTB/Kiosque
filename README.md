@@ -39,19 +39,17 @@ cd scripts\articles; npm ci; node extract.mjs; cd ..\..   # (facultatif, demande
 
 ## Cercles (dossier `cercles/`)
 
-Une deuxième app, pour se souvenir de ce que racontent les proches.
-Une fois publiée, elle est à l'adresse du Kiosque suivie de `/cercles/`. Ajoute-la à l'écran d'accueil comme le Kiosque.
+Carnet de proches en nuage de relations. **Ce dossier ne contient que le code** : l'application tourne comme
+artefact privé dans Claude (claude.ai), et ses données sont dans la base de cet artefact, lisible et modifiable
+par son propriétaire seul. Rien de personnel n'est dans ce dépôt public.
 
-- **Aujourd'hui** : anniversaires et événements des 7 prochains jours, à qui demander des nouvelles
-  (« comment s'est passée l'opération ? »), les gens pas vus depuis longtemps, et le soir « qu'as-tu appris ? ».
-  « Je vais voir… » : tape un prénom pour savoir de quoi lui parler.
-- **Nuage** : toi et ta conjointe au centre, tes groupes (travail, lycée…) en nuages au niveau 1,
-  leurs proches (conjoints, enfants…) au niveau 2. Pince pour zoomer, touche une personne pour sa fiche.
-- **Répertoire** : tout le monde par groupe, avec une fiche par personne (sujets à aborder, événements,
-  proches, ce que tu sais, journal).
-- **+** : noter vite une nouvelle, un sujet à aborder ou un événement daté.
-- **Réglages** : groupes, saisie rapide, rappels du matin et du soir ajoutés à l'agenda du téléphone (fichier .ics),
-  sauvegarde et restauration.
+- **Aujourd'hui** : anniversaires et événements de la semaine, à qui demander des nouvelles, les gens pas vus
+  depuis longtemps, « Je vais voir… » pour savoir de quoi parler, et les messages dictés à Claude à intégrer.
+- **Raconter** : dicter ou taper en vrac ce qu'on a appris ; Claude le range (nouvelles, événements datés,
+  sujets à aborder, nouvelles personnes) et on valide avant d'enregistrer.
+- **Depuis une conversation Claude** : un vocal à Claude est déposé dans la collection `inbox` de la base,
+  puis intégré depuis la page (le texte à donner à Claude est dans les Réglages).
+- **Nuage** : vue 3D avec parallaxe ; toucher une personne fait voler la caméra vers elle et on passe de proche en proche.
 
-Les données restent sur le téléphone (rien n'est envoyé, rien n'est dans ce dépôt public).
-Exporte une sauvegarde de temps en temps depuis les Réglages.
+Pour republier après une modification : publier `index.html`, `app.js`, `graph.js`, `styles.css` et
+`icons/icon-192.png` sur l'artefact existant (les données de la base sont conservées).

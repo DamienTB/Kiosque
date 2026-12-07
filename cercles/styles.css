@@ -315,3 +315,10 @@ pre.help { white-space: pre-wrap; font-size: 13px; background: var(--surface); b
 body.on-cloud .toast { bottom: calc(var(--tabbar-h) + 200px + env(safe-area-inset-bottom)); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+
+/* ---------- boîte de confirmation ---------- */
+.ask { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgba(8, 10, 25, .5); animation: fade .15s; }
+.ask-card { width: min(380px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 22px; padding: 18px; box-shadow: var(--shadow-lg); }
+.ask-card p { margin: 0 0 16px; line-height: 1.45; font-size: 16px; }
+.btn[disabled] { opacity: .55; cursor: default; }
+.inbox { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
