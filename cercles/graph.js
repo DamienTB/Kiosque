@@ -49,6 +49,36 @@ export function computeLayout(state) {
     nodes.set(p.id, { p, tx, ty, x: tx + Math.cos(j) * 30, y: ty + Math.sin(j) * 30 });
   }
 
+  // une famille (couple, parents et enfants, fratrie) d'un même cercle se tient ensemble : même point d'ancrage
+  const famUp = new Map();
+  const ffind = (x) => { while (famUp.has(x)) x = famUp.get(x); return x; };
+  for (const l of state.links) {
+    const A = nodes.get(l.from), B = nodes.get(l.to);
+    if (!l.fam || !A || !B || A.fixed || B.fixed) continue;
+    const share = A.p.groups.some((g) => B.p.groups.includes(g)) || (!A.p.groups.length && !B.p.groups.length);
+    const ra = ffind(l.from), rb = ffind(l.to);
+    if (share && ra !== rb) famUp.set(ra, rb);
+  }
+  // dans chaque cercle, les membres se rangent en couronne, chaque famille d'un seul tenant
+  const offs = new Map();   // id -> décalages proposés par chacun de ses cercles
+  for (const c of clusters) {
+    const units = new Map();
+    for (const p of c.members) { const r = ffind(p.id); if (!units.has(r)) units.set(r, []); units.get(r).push(p); }
+    const order = [...units.values()].sort((a, b) => b.length - a.length || hash(a[0].id) - hash(b[0].id)).flat();
+    const n = order.length, rad = n < 2 ? 0 : Math.max(48, (n * 80) / (2 * Math.PI));
+    order.forEach((p, i) => {
+      const ang = c.angle + Math.PI + (i + .5) * (2 * Math.PI / n);
+      if (!offs.has(p.id)) offs.set(p.id, []);
+      offs.get(p.id).push([c.ax + Math.cos(ang) * rad, c.ay + Math.sin(ang) * rad]);
+    });
+  }
+  for (const p of ring1) {
+    const o = offs.get(p.id), n = nodes.get(p.id);
+    if (!o) continue;
+    n.tx = o.reduce((s, v) => s + v[0], 0) / o.length; n.ty = o.reduce((s, v) => s + v[1], 0) / o.length;
+    n.x = n.tx; n.y = n.ty;
+  }
+
   // parents des niveaux 2 : les personnes (niveau 0/1) auxquelles ils sont liés
   const parents = new Map();
   for (const l of state.links) {
@@ -60,6 +90,25 @@ export function computeLayout(state) {
       }
     }
   }
+  // un proche d'un proche (la fille de la femme de Bruno) se place près de ce proche
+  const near2 = new Map();
+  for (const l of state.links) {
+    const A = byId.get(l.from), B = byId.get(l.to);
+    if (A && B && A.ring === 2 && B.ring === 2) {
+      if (!near2.has(A.id)) near2.set(A.id, []); near2.get(A.id).push(B.id);
+      if (!near2.has(B.id)) near2.set(B.id, []); near2.get(B.id).push(A.id);
+    }
+  }
+  const placed = new Set(ring2.filter((p) => parents.has(p.id)).map((p) => p.id));
+  const depth = new Map([...placed].map((id) => [id, 0]));
+  for (let it = 0; it < 4; it++) {
+    for (const p of ring2) {
+      if (placed.has(p.id)) continue;
+      const via = (near2.get(p.id) || []).filter((id) => placed.has(id));
+      if (via.length) { parents.set(p.id, via); placed.add(p.id); depth.set(p.id, it + 1); }
+    }
+  }
+  ring2.sort((a, b) => (depth.has(a.id) ? depth.get(a.id) : 9) - (depth.has(b.id) ? depth.get(b.id) : 9));
   ring2.forEach((p, i) => {
     const ps = parents.get(p.id) || [];
     let bx, by;
@@ -95,7 +144,7 @@ export function computeLayout(state) {
     for (const l of state.links) {
       const A = nodes.get(l.from), B = nodes.get(l.to);
       if (!A || !B || A.p.ring !== 1 || B.p.ring !== 1) continue;
-      const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1, k = (d - 90) / d * 0.03 * alpha;
+      const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1, k = l.fam ? (d - 78) / d * 0.07 * alpha : (d - 90) / d * 0.03 * alpha;
       A.x += dx * k; A.y += dy * k; B.x -= dx * k; B.y -= dy * k;
     }
     for (let i = 0; i < list.length; i++) {
@@ -258,7 +307,7 @@ export function createCloud(container, { onSelect, onClear }) {
       }
     }
     for (const l of state.links) {
-      if (nodes.has(l.from) && nodes.has(l.to)) edges.push({ a: l.from, b: l.to, kind: 'link', label: l.label });
+      if (nodes.has(l.from) && nodes.has(l.to)) edges.push({ a: l.from, b: l.to, kind: 'link', label: l.label, inferred: !!l.inferred });
     }
 
     focusGroup = focus;
@@ -426,8 +475,9 @@ export function createCloud(container, { onSelect, onClear }) {
       let rgb = theme.inkRgb, w = 1;
       if (e.kind === 'me') { alpha *= theme.dark ? .1 : .12; }
       else if (e.kind === 'group') { rgb = e.rgb || rgb; alpha *= theme.dark ? .35 : .4; }
-      else { rgb = B.ring === 2 ? B.rgb : A.ring === 2 ? A.rgb : mix(A.rgb, B.rgb, .5); alpha *= .85; w = 2.2; }
-      if (hot) { alpha = .95; w = 2.2; rgb = A.id === selected ? B.rgb : A.rgb; }
+      else { rgb = B.ring === 2 ? B.rgb : A.ring === 2 ? A.rgb : mix(A.rgb, B.rgb, .5); alpha *= e.inferred ? .45 : .85; w = e.inferred ? 1.4 : 2.2; }
+      if (hot) { alpha = e.inferred ? .7 : .95; w = e.inferred ? 1.6 : 2.2; rgb = A.id === selected ? B.rgb : A.rgb; }
+      if (e.inferred) ctx.setLineDash([5, 6]);
       ctx.strokeStyle = rgba(rgb, alpha);
       ctx.lineWidth = w * Math.min(PA.f, PB.f) * Math.max(.7, cam.k);
       ctx.beginPath(); ctx.moveTo(PA.sx, PA.sy); ctx.lineTo(PB.sx, PB.sy); ctx.stroke();
@@ -439,7 +489,7 @@ export function createCloud(container, { onSelect, onClear }) {
         ctx.fillStyle = rgba(rgb, .9);
         ctx.beginPath(); ctx.arc(lerp(from.sx, to.sx, u), lerp(from.sy, to.sy, u), 2.6, 0, 7); ctx.fill();
       }
-      if (e.label) pills.push({ text: e.label, x: (PA.sx + PB.sx) / 2, y: (PA.sy + PB.sy) / 2, rgb, alpha: hot ? 1 : Math.min(A.a, B.a) });
+      if (e.label && (!e.inferred || hot)) pills.push({ text: e.label, x: (PA.sx + PB.sx) / 2, y: (PA.sy + PB.sy) / 2, rgb, alpha: hot ? 1 : Math.min(A.a, B.a) });
     }
 
     // personnes, des plus lointaines aux plus proches

@@ -277,10 +277,97 @@ const relGender = (label) => (RELATIONS.find(([l]) => l === norm(label).replace(
 const vowel = (w) => /^[aeiouyhàâäéèêëîïôöûüœ]/i.test(w);
 const theRel = (label) => (vowel(label) ? `l'${label}` : relGender(label) === 'f' ? `la ${label}` : `le ${label}`);
 const hisRel = (label) => (vowel(label) || relGender(label) !== 'f' ? `son ${label}` : `sa ${label}`);
+/* ---------- déductions familiales ----------
+   Les frères et sœurs de mes frères et sœurs sont mes frères et sœurs ; les enfants d'un même parent forment
+   une fratrie et ont les mêmes parents ; le frère de mon conjoint est mon beau-frère ; l'enfant de ma sœur
+   est mon neveu. Ces liens ne sont pas enregistrés : ils se recalculent à partir de ceux que tu as notés. */
+const KIN = {
+  sib: ['frère', 'sœur'], child: ['fils', 'fille', 'enfant'], parent: ['père', 'mère', 'parent'],
+  spouse: ['femme', 'mari', 'épouse', 'époux', 'compagne', 'compagnon', 'conjoint·e', 'conjoint', 'conjointe'],
+  partner: ['copine', 'copain'],
+  wider: ['belle-sœur', 'beau-frère', 'belle-mère', 'beau-père', 'grand-mère', 'grand-père', 'petite-fille', 'petit-fils', 'tante', 'oncle', 'cousine', 'cousin', 'nièce', 'neveu', 'frère/sœur', 'beau-frère/belle-sœur', 'neveu/nièce', 'beau-parent'],
+};
+const kinOf = (label) => { const n = norm(label || '').replace('soeur', 'sœur'); for (const [k, ls] of Object.entries(KIN)) if (ls.some((x) => norm(x).replace('soeur', 'sœur') === n)) return k; return null; };
+const NEUTRAL = ['enfant', 'parent', 'conjoint·e', 'conjoint', 'collègue', 'colocataire', 'ex'];
+function genderOf(p) {
+  if (!p) return null;
+  if (p.sex === 'm' || p.sex === 'f') return p.sex;
+  for (const l of state.links) {
+    if (l.to !== p.id) continue;
+    const lab = norm(l.label || '');
+    if (NEUTRAL.some((x) => norm(x) === lab)) continue;
+    const g = RELATIONS.find(([x]) => norm(x) === lab.replace('soeur', 'sœur'));
+    if (g) return g[1];
+  }
+  return null;
+}
+let infCache = { key: '', links: [] };
+function inferredLinks() {
+  const key = stable(state.links) + state.people.map((p) => p.id + (p.sex || '')).join(',');
+  if (infCache.key === key) return infCache.links;
+  const ids = new Set(state.people.map((p) => p.id));
+  const real = state.links.filter((l) => ids.has(l.from) && ids.has(l.to));
+  const has = new Set(real.map((l) => pairKey(l.from, l.to)));
+  const add = (m, a, b) => { if (!m.has(a)) m.set(a, new Set()); m.get(a).add(b); };
+  const parentsOf = new Map(), spouses = new Map(), up = new Map();
+  const find = (x) => { while (up.has(x)) x = up.get(x); return x; };
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) up.set(ra, rb); };
+  for (const l of real) {
+    const k = kinOf(l.label);
+    if (k === 'sib') union(l.from, l.to);
+    if (k === 'child') add(parentsOf, l.to, l.from);
+    if (k === 'parent') add(parentsOf, l.from, l.to);
+    if (k === 'spouse') { add(spouses, l.from, l.to); add(spouses, l.to, l.from); }
+  }
+  for (let it = 0; it < 4; it++) {
+    const kids = new Map();
+    for (const [c, ps] of parentsOf) for (const x of ps) add(kids, x, c);
+    for (const cs of kids.values()) { const a = [...cs]; a.slice(1).forEach((c) => union(a[0], c)); }
+    const fam = new Map();
+    for (const id of ids) add(fam, find(id), id);
+    for (const ms of fam.values()) {
+      if (ms.size < 2) continue;
+      const all = new Set();
+      ms.forEach((m) => (parentsOf.get(m) || []).forEach((x) => all.add(x)));
+      ms.forEach((m) => all.forEach((x) => { if (x !== m && !ms.has(x)) add(parentsOf, m, x); }));
+    }
+  }
+  const sibs = (id) => [...ids].filter((x) => x !== id && find(x) === find(id));
+  const L = { sib: ['frère', 'sœur', 'frère/sœur'], child: ['fils', 'fille', 'enfant'], inlaw: ['beau-frère', 'belle-sœur', 'beau-frère/belle-sœur'],
+    nephew: ['neveu', 'nièce', 'neveu/nièce'], pil: ['beau-père', 'belle-mère', 'beau-parent'] };
+  const lab = (t, id) => { const g = genderOf(person(id)); return L[t][g === 'm' ? 0 : g === 'f' ? 1 : 2]; };
+  const out = [];
+  const push = (from, to, label, why) => {
+    if (from === to) return;
+    const k = pairKey(from, to);
+    if (has.has(k)) return;
+    has.add(k); out.push({ id: 'inf-' + k, from, to, label, why, inferred: true });
+  };
+  const nm = (id) => person(id).name;
+  for (const p of state.people) {
+    const S = sibs(p.id);
+    S.forEach((s) => push(p.id, s, lab('sib', s), 'même fratrie'));
+    (parentsOf.get(p.id) || []).forEach((x) => push(x, p.id, lab('child', p.id), S.length ? 'parent de la fratrie' : 'parent'));
+  }
+  for (const p of state.people) {
+    const S = sibs(p.id);
+    (spouses.get(p.id) || []).forEach((sp) => {
+      sibs(sp).forEach((s) => push(p.id, s, lab('inlaw', s), `par ${nm(sp)}`));
+      (parentsOf.get(sp) || []).forEach((x) => push(p.id, x, lab('pil', x), `par ${nm(sp)}`));
+    });
+    S.forEach((s) => (spouses.get(s) || []).forEach((sp) => push(p.id, sp, lab('inlaw', sp), `par ${nm(s)}`)));
+    S.forEach((s) => { for (const [c, ps] of parentsOf) if (ps.has(s) && !ps.has(p.id) && c !== p.id) push(p.id, c, lab('nephew', c), `par ${nm(s)}`); });
+  }
+  infCache = { key, links: out };
+  return out;
+}
+// lien de famille proche : pour garder ensemble parents, enfants et fratries
+const isFam = (l) => ['sib', 'child', 'parent', 'spouse', 'partner'].includes(kinOf(l.label));
+
 /* un lien {from, to, label} se lit « to est le/la <label> de from » : on ne le dit qu'une fois,
-   il apparaît sur les deux fiches */
-function relativesOf(p) {
-  return state.links.flatMap((l) => {
+   il apparaît sur les deux fiches. Avec deduced, on ajoute les liens déduits. */
+function relativesOf(p, deduced = false) {
+  return (deduced ? [...state.links, ...inferredLinks()] : state.links).flatMap((l) => {
     const label = l.label || 'proche';
     if (l.from === p.id && person(l.to)) {
       const o = person(l.to);
@@ -477,7 +564,35 @@ async function deletePeople(ids) {
   return true;
 }
 
-/* ---------- répertoire ---------- */
+/* ---------- répertoire ----------
+   dans chaque cercle, les familles restent ensemble : les parents d'abord, puis leurs enfants */
+function familyOrder(list) {
+  // familles calculées sur tout le monde : la femme et le fils de Bruno restent ensemble même sans Bruno dans la liste
+  const ids = new Set(state.people.map((p) => p.id));
+  const links = [...state.links, ...inferredLinks()].filter((l) => isFam(l) && ids.has(l.from) && ids.has(l.to));
+  const up = new Map(), find = (x) => { while (up.has(x)) x = up.get(x); return x; };
+  links.forEach((l) => { const a = find(l.from), b = find(l.to); if (a !== b) up.set(a, b); });
+  // génération : un enfant est un cran sous ses parents
+  const gen = new Map(state.people.map((p) => [p.id, 0]));
+  for (let it = 0; it < state.people.length; it++) {
+    let moved = false;
+    for (const l of links) {
+      const k = kinOf(l.label);
+      const [par, kid] = k === 'child' ? [l.from, l.to] : k === 'parent' ? [l.to, l.from] : [null, null];
+      if (par && gen.get(kid) < gen.get(par) + 1) { gen.set(kid, gen.get(par) + 1); moved = true; }
+      if ((k === 'sib' || k === 'spouse' || k === 'partner') && gen.get(l.from) !== gen.get(l.to)) {
+        const g = Math.max(gen.get(l.from), gen.get(l.to)); if (gen.get(l.from) !== g || gen.get(l.to) !== g) { gen.set(l.from, g); gen.set(l.to, g); moved = true; }
+      }
+    }
+    if (!moved) break;
+  }
+  const groups = new Map();
+  list.forEach((p) => { const r = find(p.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(p); });
+  const fams = [...groups.values()].map((ms) => ms.sort((a, b) => gen.get(a.id) - gen.get(b.id) || a.name.localeCompare(b.name, 'fr')));
+  fams.sort((a, b) => a[0].name.localeCompare(b[0].name, 'fr'));
+  return fams.flatMap((ms) => ms.map((p, i) => ({ p, fam: ms.length > 1, first: i === 0, kid: ms.length > 1 && gen.get(p.id) > gen.get(ms[0].id) })));
+}
+
 let peopleQuery = '';
 let selecting = null;   // mode « supprimer des personnes » : ensemble des ids cochés
 function renderPeople() {
@@ -517,7 +632,7 @@ function renderPeople() {
       : `<div class="row" style="margin:4px 0 8px"><button class="btn" data-action="new-person">Ajouter une personne</button>
       <button class="btn ghost" data-action="quick-import">Saisie rapide</button><span class="grow"></span><button class="btn ghost danger small" data-action="select-mode">Supprimer…</button></div>`}
     ${sections.map(([title, list, c]) => `<h2 class="section"><span>${c ? `<span class="gdot" style="--c:${c}"></span>` : ''}${esc(title)}</span><small>${list.length}</small></h2>
-      <div class="card" style="padding:4px 14px">${list.sort((a, b) => a.name.localeCompare(b.name, 'fr')).map(row).join('')}</div>`).join('')
+      <div class="card" style="padding:4px 14px">${familyOrder(list).map(({ p, fam, first, kid }) => row(p).replace('class="person-row"', `class="person-row${fam ? ' fam' : ''}${fam && !first ? ' fam-cont' : ''}${kid ? ' kid' : ''}"`)).join('')}</div>`).join('')
       || '<p class="empty">Personne pour l\'instant.</p>'}`;
   const input = document.getElementById('people-search');
   input.addEventListener('input', () => { peopleQuery = input.value; renderPeople(); const i = document.getElementById('people-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
@@ -532,7 +647,8 @@ function renderCloud() {
   document.getElementById('cloud-filters').innerHTML =
     `<button class="chip" data-action="focus" data-id="" aria-pressed="${!cloudFocus}">Tout le monde</button>` +
     groups.map((g) => `<button class="chip" style="--c:${g.color}" data-action="focus" data-id="${g.id}" aria-pressed="${cloudFocus === g.id}"><span class="dot" style="background:#fff;opacity:.9"></span>${esc(g.name)}</button>`).join('');
-  const view = { ...state, people: state.people.map((p) => ({ ...p, alert: hasNews(p) })) };
+  const view = { ...state, people: state.people.map((p) => ({ ...p, alert: hasNews(p) })),
+    links: [...state.links, ...inferredLinks()].map((l) => ({ ...l, fam: isFam(l) })) };
   if (cloudSel && !person(cloudSel)) { cloudSel = null; trail = []; }
   cloud.setData(view, { focus: cloudFocus, colorOf });
   if (cloudSel) cloud.select(cloudSel);
@@ -558,7 +674,7 @@ function renderFocusCard() {
   const p = cloudSel && person(cloudSel);
   if (!p) { box.hidden = true; return; }
   const pts = talkingPoints(p).slice(0, 3);
-  const rels = relativesOf(p);
+  const rels = relativesOf(p, true);
   box.hidden = false;
   box.innerHTML = `
     ${trail.length ? `<div class="trail"><button data-action="trail-back">‹ Retour</button>${trail.map((id) => person(id)).filter(Boolean).map((q) => `<button data-action="hop" data-id="${q.id}">${esc(q.name)}</button>›`).join('')}<b>${esc(p.name)}</b></div>` : ''}
@@ -589,7 +705,7 @@ let relSwap = false;  // false : « [X] est … de <fiche> » ; true : « <fiche
 function personSheet() {
   const p = person(sheetPerson);
   if (!p) return closeSheet();
-  const rels = relativesOf(p);
+  const rels = relativesOf(p, true).sort((a, b) => (a.link.inferred ? 1 : 0) - (b.link.inferred ? 1 : 0));
   return `
     <div class="sheet-head">${avatar(p, true)}
       <div class="grow"><h1>${esc(p.name)}</h1><div class="sub">${esc(subtitle(p))}${p.lastSeen ? ` · vu(e) ${rel(daysFrom(p.lastSeen))}` : ''}</div>
@@ -622,8 +738,8 @@ function personSheet() {
 
     <h3>Relations</h3>
     <div class="card">
-      ${rels.length ? `<ul class="items">${rels.map((r) => `<li>${avatar(r.other)}<div class="grow">${relSentenceHtml(r, p)}</div>
-        <button class="x-btn" data-action="link-del" data-id="${r.link.id}" aria-label="Retirer ce lien">×</button></li>`).join('')}</ul>` : '<p class="empty" style="margin-top:0">Aucune relation notée.</p>'}
+      ${rels.length ? `<ul class="items">${rels.map((r) => `<li class="${r.link.inferred ? 'inferred' : ''}">${avatar(r.other)}<div class="grow">${relSentenceHtml(r, p)}${r.link.inferred ? `<div class="muted small">Déduit (${esc(r.link.why)})</div>` : ''}</div>
+        ${r.link.inferred ? (r.link.label.includes('/') ? '' : `<button class="btn small ghost" data-action="link-keep" data-id="${r.link.id}" title="Enregistrer ce lien">Garder</button>`) : `<button class="x-btn" data-action="link-del" data-id="${r.link.id}" aria-label="Retirer ce lien">×</button>`}</li>`).join('')}</ul>` : '<p class="empty" style="margin-top:0">Aucune relation notée.</p>'}
       <form data-form="relative" class="rel-form">
         ${relSwap ? `<b>${esc(p.name)}</b> est` : `<div class="combo" data-combo="person"><input type="text" name="name" placeholder="Choisir ou écrire un prénom" autocomplete="off"><div class="combo-list" hidden></div></div> est`}
         <div class="combo" data-combo="rel"><input type="text" name="label" placeholder="lien (femme, fils…)" autocomplete="off"><div class="combo-list" hidden></div></div>
@@ -773,7 +889,7 @@ document.addEventListener('pointerdown', (e) => {
 /* ---------- modifier une personne ---------- */
 let editId = null;
 function editSheet() {
-  const p = editId ? person(editId) : { name: '', ring: 1, groups: [], birthday: '' };
+  const p = editId ? person(editId) : { name: '', ring: 1, groups: [], birthday: '', sex: '' };
   return `
     <div class="sheet-head"><div class="grow"><h1>${editId ? 'Modifier' : 'Nouvelle personne'}</h1></div>
       <button class="icon-btn" data-action="${editId ? 'back' : 'close'}" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
@@ -786,6 +902,8 @@ function editSheet() {
       <div class="field"><span class="muted small">Groupes</span>
         <div class="chips" style="margin-top:6px">${state.groups.map((g) => `<label class="chip" style="--c:${g.color}"><input type="checkbox" name="groups" value="${g.id}" ${p.groups.includes(g.id) ? 'checked' : ''} style="accent-color:${g.color}"> ${esc(g.name)}</label>`).join('')}
         <input type="text" name="newGroup" placeholder="+ nouveau groupe" style="width:160px;padding:5px 10px;border-radius:999px;font-size:14px"></div></div>
+      <label class="field"><span>Genre <small class="muted">(pour bien dire frère ou sœur, neveu ou nièce)</small></span><select name="sex">
+        <option value="" ${!p.sex ? 'selected' : ''}>Déduit des liens</option><option value="m" ${p.sex === 'm' ? 'selected' : ''}>Homme</option><option value="f" ${p.sex === 'f' ? 'selected' : ''}>Femme</option></select></label>
       <label class="field"><span>Anniversaire (JJ/MM ou JJ/MM/AAAA)</span><input type="text" name="birthday" value="${esc(p.birthday)}" inputmode="numeric" placeholder="12/03"></label>
       <div class="row" style="margin-top:16px"><button class="btn primary">Enregistrer</button>
         ${editId ? `<span class="grow"></span><button type="button" class="btn ghost danger" data-action="delete-person" data-id="${editId}">Supprimer</button>` : ''}</div>
@@ -1198,6 +1316,12 @@ const actions = {
   'event-done': (id, item) => { const e = person(id).events.find((x) => x.id === item); e.done = true; save(); toast('Noté, nouvelles prises'); },
   'event-del': (id, item) => { const p = person(id); p.events = p.events.filter((x) => x.id !== item); save(); },
   'note-del': async (id, item) => { if (!await ask('Supprimer cette note ?', 'Supprimer')) return; const p = person(id); p.notes = p.notes.filter((x) => x.id !== item); save(); },
+  'link-keep': (id) => {
+    const l = inferredLinks().find((x) => x.id === id);
+    if (!l) return;
+    state.links.push({ id: uid(), from: l.from, to: l.to, label: l.label });
+    save(); toast('Lien enregistré');
+  },
   'link-del': (id) => { state.links = state.links.filter((l) => l.id !== id); save(); },
   'delete-person': async (id) => {
     if (await deletePeople([id])) { sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true; }
@@ -1303,7 +1427,7 @@ document.addEventListener('submit', async (e) => {
   }
   if (kind === 'group') { newGroup(val('name')); save(); }
   if (kind === 'edit') {
-    const data = { name: val('name'), ring: +val('ring'), birthday: val('birthday'),
+    const data = { name: val('name'), ring: +val('ring'), birthday: val('birthday'), sex: val('sex'),
       groups: [...f.querySelectorAll('input[name=groups]:checked')].map((i) => i.value) };
     if (val('newGroup')) data.groups.push(newGroup(val('newGroup')).id);
     if (data.birthday && !parseBirthday(data.birthday)) { toast('Anniversaire : écris par exemple 12/03 ou 12/03/1988'); return; }
@@ -1311,7 +1435,7 @@ document.addEventListener('submit', async (e) => {
     else {
       const found = await existingOrNew(data.name);
       if (found.p) { toast(`${found.p.name} est déjà là : voici sa fiche`); sheetPerson = found.p.id; openPerson(found.p.id); return; }
-      const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; editId = np.id; markApart(np.id, found.apart);
+      const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; np.sex = data.sex; editId = np.id; markApart(np.id, found.apart);
     }
     sheetPerson = editId; save(); openPerson(editId);
   }

@@ -375,3 +375,10 @@ form[data-form=entry] .seg { margin: 4px 0 2px; }
 .rank { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; }
 .rank .seg { flex: 1; }
 .rank .seg button { padding: 6px 4px; font-size: 13px; }
+/* familles dans le répertoire, liens déduits */
+.person-row.fam { position: relative; }
+.person-row.fam::before { content: ''; position: absolute; left: -9px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.person-row.fam-cont { border-top-color: transparent; }
+.person-row.fam-cont::before { top: -2px; }
+.person-row.kid { padding-left: 18px; }
+.items li.inferred .rel-line { opacity: .85; }
