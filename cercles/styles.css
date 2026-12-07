@@ -361,3 +361,14 @@ body.on-cloud .toast { bottom: calc(var(--tabbar-h) + 200px + env(safe-area-inse
 .seen-toggle input:checked { background: var(--ok); border-color: var(--ok); }
 .seen-toggle input:checked::after { transform: translateX(16px); }
 form[data-form=entry] .seg { margin: 4px 0 2px; }
+
+/* doublons */
+.dup-card { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); margin: 4px 0 12px; }
+.dup-title { font-weight: 650; margin-bottom: 6px; }
+.dup-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.dup-row:first-of-type { border-top: 0; }
+.dup-row .avatar { display: inline-grid; width: 24px; height: 24px; font-size: 10px; vertical-align: middle; margin-right: 6px; }
+.dup-row .grow { line-height: 2; min-width: 180px; }
+.dup-acts { display: flex; gap: 6px; }
+.merge-who { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.merge-who + .merge-who { border-top: 1px solid var(--line); }

@@ -8,7 +8,7 @@ const COLORS = ['#ff7a59', '#22c38e', '#4c8dff', '#c264f2', '#f5a524', '#19b8c4'
 /* ---------- données ---------- */
 const blank = () => ({
   version: 1, people: [], groups: [], links: [],
-  settings: { morning: '08:00', evening: '21:00', staleDays: 45, appUrl: '' },
+  settings: { morning: '08:00', evening: '21:00', staleDays: 45, appUrl: '', notDup: [] },
 });
 let state = blank();
 let inbox = [];                 // textes dictés à Claude, en attente d'intégration
@@ -125,13 +125,14 @@ async function init() {
 }
 
 /* petite boîte de confirmation (les confirm() du navigateur sont bloqués ici) */
-function ask(message, ok = 'Confirmer') {
+function ask(message, ok = 'Confirmer', no = 'Annuler') {
   return new Promise((resolve) => {
     const box = document.createElement('div');
     box.className = 'ask';
-    box.innerHTML = `<div class="ask-card" role="alertdialog" aria-modal="true"><p></p><div class="row" style="justify-content:flex-end"><button class="btn ghost" value="0">Annuler</button><button class="btn primary" value="1"></button></div></div>`;
+    box.innerHTML = `<div class="ask-card" role="alertdialog" aria-modal="true"><p></p><div class="row" style="justify-content:flex-end"><button class="btn ghost" value="0"></button><button class="btn primary" value="1"></button></div></div>`;
     box.querySelector('p').textContent = message;
     box.querySelector('button[value="1"]').textContent = ok;
+    box.querySelector('button[value="0"]').textContent = no;
     box.addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b && e.target !== box) return;
@@ -175,6 +176,72 @@ const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().tri
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const de = (name) => (/^[aeiouyhàâäéèêëîïôöûüœ]/i.test(name) ? `d'${name}` : `de ${name}`);
 const findByName = (name) => state.people.find((p) => norm(p.name) === norm(name));
+/* ---------- doublons ----------
+   « Alyson », « Alison » et « allison » se ressemblent ; « Alyson » et « Alyson Martin » aussi. */
+const sound = (s) => norm(s).replace(/\(.*?\)/g, '').replace(/[^a-z ]/g, '').replace(/ph/g, 'f').replace(/([^cps])h/g, '$1')
+  .replace(/y/g, 'i').replace(/(.)\1+/g, '$1').replace(/e\b/g, '').replace(/\s+/g, ' ').trim();
+function alike(a, b) {
+  const x = sound(a), y = sound(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const [fx, ...rx] = x.split(' '), [fy, ...ry] = y.split(' ');
+  return fx === fy && (!rx.length || !ry.length);   // même prénom, l'un des deux sans nom
+}
+const pairKey = (a, b) => [a, b].sort().join('|');
+const apart = (a, b) => (state.settings.notDup || []).includes(pairKey(a, b));
+const similarTo = (name, except) => state.people.filter((x) => x.id !== except && norm(x.name) !== norm(name) && alike(x.name, name));
+function dupPairs() {
+  const out = [], ps = state.people;
+  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+    if (alike(ps[i].name, ps[j].name) && !apart(ps[i].id, ps[j].id)) out.push([ps[i], ps[j]]);
+  }
+  return out;
+}
+function markApart(id, ids) {
+  if (!ids || !ids.length) return;
+  const set = new Set(state.settings.notDup || []);
+  ids.forEach((o) => set.add(pairKey(id, o)));
+  state.settings.notDup = [...set];
+}
+// une personne connue sous ce nom exact, sinon la seule qui lui ressemble (dictée approximative)
+const matchPerson = (name) => findByName(name) || ((l) => (l.length === 1 ? l[0] : null))(similarTo(name));
+// avant de créer quelqu'un : « Alyson existe déjà, c'est elle ? »
+async function existingOrNew(name) {
+  const exact = findByName(name);
+  if (exact) return { p: exact };
+  const sim = similarTo(name);
+  for (const q of sim) {
+    if (await ask(`${q.name} (${subtitle(q)}) est déjà dans tes cercles. C'est la même personne que « ${name} » ?`, 'Oui, c\'est la même', 'Non, une autre')) return { p: q };
+  }
+  return { p: null, apart: sim.map((q) => q.id) };
+}
+// tout regrouper dans « keep » : rien n'est perdu
+function mergePeople(keepId, dropId, name) {
+  const k = person(keepId), d = person(dropId);
+  if (!k || !d || k === d) return;
+  if (name && name.trim()) k.name = name.trim();
+  k.ring = Math.min(k.ring, d.ring);
+  k.groups = [...new Set([...k.groups, ...d.groups])];
+  k.birthday = k.birthday || d.birthday;
+  const infos = [k.info, d.info].map((x) => (x || '').trim()).filter(Boolean);
+  k.info = [...new Set(infos)].join('\n');
+  const uniq = (arr, key) => { const seen = new Set(); return arr.filter((x) => { const kk = key(x); if (seen.has(kk)) return false; seen.add(kk); return true; }); };
+  k.notes = uniq([...k.notes, ...d.notes], (n) => n.date + norm(n.text)).sort((a, b) => b.date.localeCompare(a.date));
+  k.topics = uniq([...k.topics, ...d.topics], (t) => norm(t.text));
+  k.events = uniq([...k.events, ...d.events], (e) => e.date + norm(e.text));
+  if ((d.lastSeen || '') > (k.lastSeen || '')) { k.lastSeen = d.lastSeen; if (d.prevSeen != null) k.prevSeen = d.prevSeen; else delete k.prevSeen; }
+  if (d.created && (!k.created || d.created < k.created)) k.created = d.created;
+  const pairs = new Set();
+  state.links = state.links.map((l) => ({ ...l, from: l.from === d.id ? k.id : l.from, to: l.to === d.id ? k.id : l.to }))
+    .filter((l) => { if (l.from === l.to) return false; const pk = pairKey(l.from, l.to); if (pairs.has(pk)) return false; pairs.add(pk); return true; });
+  state.people = state.people.filter((x) => x.id !== d.id);
+  state.settings.notDup = (state.settings.notDup || []).filter((x) => !x.split('|').includes(d.id));
+  if (cloudSel === d.id) cloudSel = k.id;
+  trail = trail.map((x) => (x === d.id ? k.id : x));
+  if (captureFor === d.id) captureFor = k.id;
+}
+// pour proposer de garder la fiche la plus remplie
+const weight = (p) => p.notes.length + p.topics.length + p.events.length + (p.info ? 2 : 0) + (p.birthday ? 2 : 0) + p.groups.length + relativesOf(p).length + (p.ring === 0 ? 50 : p.ring === 1 ? 1 : 0);
 const initials = (name) => name.replace(/\(.*?\)/g, '').trim().split(/[\s-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 
 /* anniversaire saisi « 12/03 » ou « 12/03/1988 » */
@@ -437,7 +504,13 @@ function renderPeople() {
   const r2 = state.people.filter((p) => p.ring === 2 && match(p));
   if (r2.length) sections.push(['Niveau 2 — leurs proches', r2]);
 
+  const dups = selecting ? [] : dupPairs();
+  const dupHtml = dups.length ? `<div class="card dup-card"><div class="dup-title">${dups.length > 1 ? `${dups.length} doublons possibles` : '1 doublon possible'}</div>
+      ${dups.map(([a, b]) => `<div class="dup-row"><span class="grow">${avatar(a)}<b>${esc(a.name)}</b> <span class="muted small">${esc(subtitle(a))}</span><br>${avatar(b)}<b>${esc(b.name)}</b> <span class="muted small">${esc(subtitle(b))}</span></span>
+        <span class="dup-acts"><button class="btn small primary" data-action="merge" data-id="${a.id}" data-item="${b.id}">Fusionner</button><button class="btn small ghost" data-action="not-dup" data-id="${a.id}" data-item="${b.id}">Pas un doublon</button></span></div>`).join('')}
+    </div>` : '';
   document.getElementById('view-people').innerHTML = `
+    ${dupHtml}
     <div class="search"><input type="search" id="people-search" placeholder="Chercher un prénom, un mot…" value="${esc(peopleQuery)}"></div>
     ${selecting ? `<div class="row select-bar"><span class="grow"><b>${selecting.size}</b> sélectionnée${selecting.size > 1 ? 's' : ''}</span>
         <button class="btn small ghost" data-action="select-mode">Annuler</button><button class="btn small danger-fill" data-action="delete-selected" ${selecting.size ? '' : 'disabled'}>Supprimer</button></div>`
@@ -568,7 +641,42 @@ function personSheet() {
       <ul class="items">${p.notes.map((n) => `<li><div class="grow"><div class="note-date">${fmtDay(n.date)} · ${rel(daysFrom(n.date))}</div>${esc(n.text)}</div>
         <button class="x-btn" data-action="note-del" data-id="${p.id}" data-item="${n.id}" aria-label="Supprimer">×</button></li>`).join('')}</ul>
     </div>` : ''}
-    <div class="row" style="margin-top:26px;justify-content:center"><button class="btn ghost danger" data-action="delete-person" data-id="${p.id}">Supprimer ${esc(p.name)}</button></div>`;
+    <div class="row" style="margin-top:26px;justify-content:center"><button class="btn ghost" data-action="merge" data-id="${p.id}">Fusionner avec…</button><button class="btn ghost danger" data-action="delete-person" data-id="${p.id}">Supprimer ${esc(p.name)}</button></div>`;
+}
+
+/* ---------- fusionner deux fiches ---------- */
+let merge = null;   // { a, b } : b vide tant qu'on n'a pas choisi
+const countsOf = (p) => {
+  const n = [[p.notes.length, 'nouvelle'], [p.topics.length, 'sujet'], [p.events.length, 'événement'], [relativesOf(p).length, 'relation']]
+    .filter(([c]) => c).map(([c, w]) => `${c} ${w}${c > 1 ? 's' : ''}`);
+  if (p.birthday) n.push('anniversaire');
+  return n.join(', ') || 'fiche vide';
+};
+function mergeSheet() {
+  if (!merge) return closeSheet();
+  const a = person(merge.a), b = merge.b && person(merge.b);
+  if (!a) return closeSheet();
+  const head = `<div class="sheet-head"><div class="grow"><h1>Fusionner</h1><div class="sub">Les deux fiches n'en font plus qu'une : nouvelles, sujets, événements et relations sont regroupés, rien n'est perdu.</div></div>
+      <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
+  if (!b) {
+    const sim = similarTo(a.name, a.id);
+    return `${head}
+    <form data-form="merge-pick">
+      <label class="field"><span>Fusionner ${esc(a.name)} avec…</span><div class="combo" data-combo="merge"><input type="text" name="name" placeholder="Choisir la personne" autocomplete="off"><div class="combo-list" hidden></div></div></label>
+      ${sim.length ? `<p class="muted small" style="margin:4px 2px">Ressemblant${sim.length > 1 ? 's' : ''} : ${sim.map((q) => `<a href="#" data-action="merge" data-id="${a.id}" data-item="${q.id}">${esc(q.name)}</a>`).join(', ')}</p>` : ''}
+      <div class="row" style="margin-top:14px"><button class="btn primary">Continuer</button></div>
+    </form>`;
+  }
+  const [k, d] = weight(b) > weight(a) ? [b, a] : [a, b];
+  const names = [...new Set([k.name, d.name])];
+  const card = (p) => `<div class="merge-who">${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="muted small">${esc(subtitle(p))} · ${esc(countsOf(p))}</div></div></div>`;
+  return `${head}
+    <div class="card">${card(k)}${card(d)}</div>
+    <form data-form="merge" data-id="${k.id}" data-item="${d.id}">
+      <label class="field"><span>Nom de la fiche fusionnée</span><input type="text" name="name" value="${esc(names.sort((x, y) => y.length - x.length)[0])}" required></label>
+      ${names.length > 1 ? `<div class="chips" style="margin:-4px 0 8px">${names.map((n) => `<button type="button" class="chip" data-action="merge-name" data-id="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
+      <div class="row" style="margin-top:14px"><button type="button" class="btn ghost" data-action="not-dup" data-id="${k.id}" data-item="${d.id}">Ce sont deux personnes</button><span class="grow"></span><button class="btn primary">Fusionner</button></div>
+    </form>`;
 }
 
 /* ---------- listes déroulantes (saisie libre permise) ---------- */
@@ -578,9 +686,23 @@ function comboOptions(kind, q) {
     const list = RELATIONS.map(([l]) => l).filter((l) => !nq || norm(l).includes(nq));
     return [{ head: 'Liens' }, ...list.map((l) => ({ value: l, label: l }))];
   }
+  const simOpts = () => {
+    const sim = q.trim() && !findByName(q) ? similarTo(q) : [];
+    return sim.length ? [{ head: 'Déjà dans tes cercles ?' }, ...sim.map((x) => ({ value: x.name, label: x.name, sub: subtitle(x), c: colorOf(x) }))] : [];
+  };
+  if (kind === 'merge') {
+    const m = merge && person(merge.a);
+    const sim = m ? similarTo(m.name, m.id) : [];
+    const pool = state.people.filter((x) => (!m || x.id !== m.id) && !sim.includes(x) && (!nq || norm(x.name).includes(nq)));
+    const out = [];
+    const simq = sim.filter((x) => !nq || norm(x.name).includes(nq));
+    if (simq.length) out.push({ head: 'Ressemblants' }, ...simq.map((x) => ({ value: x.name, label: x.name, sub: subtitle(x), c: colorOf(x) })));
+    if (pool.length) out.push({ head: 'Tout le monde' }, ...pool.sort((a, b) => a.name.localeCompare(b.name, 'fr')).map((x) => ({ value: x.name, label: x.name, sub: subtitle(x), c: colorOf(x) })));
+    return out;
+  }
   if (kind === 'who') {
     const pool = state.people.filter((x) => !nq || norm(x.name).includes(nq));
-    const out = [];
+    const out = simOpts();
     if (q.trim() && !state.people.some((x) => norm(x.name) === nq)) out.push({ value: q.trim(), label: `+ Nouvelle personne : « ${q.trim()} »`, add: true });
     const recent = pool.filter((x) => x.lastSeen && daysFrom(x.lastSeen) >= -7).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
     const used = new Set(recent.map((x) => x.id));
@@ -597,7 +719,7 @@ function comboOptions(kind, q) {
   const p = person(sheetPerson);
   const linked = new Set(p ? relativesOf(p).map((r) => r.other.id) : []);
   const pool = state.people.filter((x) => (!p || x.id !== p.id) && !linked.has(x.id) && (!nq || norm(x.name).includes(nq)));
-  const out = [];
+  const out = simOpts();
   const exact = state.people.some((x) => norm(x.name) === nq);
   if (q.trim() && !exact) out.push({ value: q.trim(), label: `+ Nouvelle personne : « ${q.trim()} »`, add: true });
   const sections = [];
@@ -744,7 +866,7 @@ function dictSheet() {
     ${d.error ? `<p class="small" style="color:#e5484d">${esc(d.error)}</p>` : ''}
     ${d.items ? `<h3>Ce que Claude a compris</h3>
       ${d.items.length ? `<div class="card"><ul class="items">${d.items.map((c, i) => `<li><label class="check grow" style="align-items:flex-start"><input type="checkbox" data-change="${i}" ${c.off ? '' : 'checked'}>
-          <span><span class="tag" style="--c:${(KIND[c.type] || KIND.note)[1]}">${esc((KIND[c.type] || KIND.note)[0])}</span><b>${esc(c.person)}</b>${findByName(c.person) ? '' : ' <span class="muted small">(nouveau)</span>'}<br><span class="what">${esc(c.summary || c.text || '')}</span>${c.date ? ` <span class="muted small">· ${esc(fmtDay(c.date))}</span>` : ''}</span></label></li>`).join('')}</ul></div>
+          <span><span class="tag" style="--c:${(KIND[c.type] || KIND.note)[1]}">${esc((KIND[c.type] || KIND.note)[0])}</span><b>${esc(matchPerson(c.person) ? matchPerson(c.person).name : c.person)}</b>${matchPerson(c.person) ? '' : ' <span class="muted small">(nouveau)</span>'}<br><span class="what">${esc(c.summary || c.text || '')}</span>${c.date ? ` <span class="muted small">· ${esc(fmtDay(c.date))}</span>` : ''}</span></label></li>`).join('')}</ul></div>
       <button class="btn primary" data-action="apply-changes">Enregistrer la sélection</button>` : '<p class="empty">Rien de précis à ranger dans ce texte.</p>'}` : ''}`;
 }
 function toggleMic() {
@@ -808,13 +930,13 @@ Rattache chaque information à la personne qu'elle concerne : la fille d'Alexand
   if (sheetRender === dictSheet) refreshSheet();
 }
 function applyChange(c) {
-  let p = findByName(c.person);
+  let p = matchPerson(c.person);
   if (!p) {
     const ring = c.ring || (c.relation_of ? 2 : 1);
     const g = c.group && ring === 1 ? state.groups.find((x) => norm(x.name) === norm(c.group)) : null;
     p = newPerson(c.person, ring, g ? [g.id] : []);
   }
-  const o = c.relation_of && findByName(c.relation_of);
+  const o = c.relation_of && matchPerson(c.relation_of);
   if (o && o.id !== p.id && !state.links.some((l) => (l.from === o.id && l.to === p.id) || (l.from === p.id && l.to === o.id))) {
     state.links.push({ id: uid(), from: o.id, to: p.id, label: c.relation.toLowerCase() });
   }
@@ -829,7 +951,7 @@ function applyChange(c) {
 function applySelected() {
   const chosen = dict.items.filter((c) => !c.off);
   // les nouvelles personnes d'abord, pour que les liens trouvent leur proche
-  chosen.sort((a, b) => (findByName(a.person) ? 1 : 0) - (findByName(b.person) ? 1 : 0) || (a.relation_of ? 1 : 0) - (b.relation_of ? 1 : 0));
+  chosen.sort((a, b) => (matchPerson(a.person) ? 1 : 0) - (matchPerson(b.person) ? 1 : 0) || (a.relation_of ? 1 : 0) - (b.relation_of ? 1 : 0));
   chosen.forEach(applyChange);
   save();
   dict.inboxIds.forEach((id) => enqueue(() => db.doc('inbox/' + id).delete()));
@@ -1083,6 +1205,13 @@ const actions = {
   'select-toggle': (id) => { selecting.has(id) ? selecting.delete(id) : selecting.add(id); renderPeople(); },
   'delete-selected': async () => { if (selecting.size && await deletePeople([...selecting])) { selecting = null; renderPeople(); } },
   'rel-swap': () => { relSwap = !relSwap; refreshSheet(); },
+  merge: (a, b) => { merge = { a, b: b || null }; openSheet(mergeSheet); },
+  'merge-name': (n) => { const i = sheetEl.querySelector('form[data-form=merge] input[name=name]'); if (i) i.value = n; },
+  'not-dup': (a, b) => {
+    markApart(a, [b]); save();
+    toast('Noté : deux personnes différentes');
+    if (sheetRender === mergeSheet) openPerson(a);
+  },
   'group-del': async (id) => {
     const g = group(id);
     if (!await ask(`Supprimer le groupe « ${g.name} » ? Les personnes restent.`, 'Supprimer')) return;
@@ -1127,20 +1256,36 @@ document.addEventListener('click', (e) => {
   fn(a.dataset.id, a.dataset.item, a);
 });
 
-document.addEventListener('submit', (e) => {
+document.addEventListener('submit', async (e) => {
   const f = e.target.closest('form[data-form]');
   if (!f) return;
   e.preventDefault();
   const kind = f.dataset.form;
   const p = person(sheetPerson);
   const val = (n) => (f.elements[n] ? f.elements[n].value.trim() : '');
+  const again = e.submitter && e.submitter.value === '1';
+  if (kind === 'merge-pick') {
+    const q = matchPerson(val('name'));
+    if (!q || q.id === merge.a) { toast('Choisis une personne de la liste'); return; }
+    merge.b = q.id; refreshSheet(); return;
+  }
+  if (kind === 'merge') {
+    const k = person(f.dataset.id), d = person(f.dataset.item);
+    if (!k || !d) return closeSheet();
+    const dn = d.name;
+    mergePeople(k.id, d.id, val('name'));
+    merge = null; openPerson(k.id); save();
+    toast(`${dn} fusionné(e) dans ${k.name}`);
+    return;
+  }
   if (kind === 'relative') {
     const label = val('label').toLowerCase().replace(/^(le |la |l'|son |sa )/, ''), name = val('name');
     if (!label) { toast('Choisis ou écris le lien (femme, fils, ami…)'); return; }
-    let r = name && findByName(name);
+    if (relSwap && !name) { toast('Choisis la personne'); return; }
+    const found = name ? await existingOrNew(name) : { p: null };
+    let r = found.p;
     const created = !r;
-    if (!r && relSwap && !name) { toast('Choisis la personne'); return; }
-    if (!r) r = newPerson(name || `${cap(label)} ${de(p.name)}`, p.ring === 0 ? 1 : 2);
+    if (!r) { r = newPerson(name || `${cap(label)} ${de(p.name)}`, p.ring === 0 ? 1 : 2); markApart(r.id, found.apart); }
     if (r.id === p.id) return;
     const [from, to] = relSwap ? [r, p] : [p, r];   // « to est <label> de from »
     state.links = state.links.filter((l) => !((l.from === from.id && l.to === to.id) || (l.from === to.id && l.to === from.id)));
@@ -1154,7 +1299,11 @@ document.addEventListener('submit', (e) => {
     if (val('newGroup')) data.groups.push(newGroup(val('newGroup')).id);
     if (data.birthday && !parseBirthday(data.birthday)) { toast('Anniversaire : écris par exemple 12/03 ou 12/03/1988'); return; }
     if (editId) Object.assign(person(editId), data);
-    else { const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; editId = np.id; }
+    else {
+      const found = await existingOrNew(data.name);
+      if (found.p) { toast(`${found.p.name} est déjà là : voici sa fiche`); sheetPerson = found.p.id; openPerson(found.p.id); return; }
+      const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; editId = np.id; markApart(np.id, found.apart);
+    }
     sheetPerson = editId; save(); openPerson(editId);
   }
   if (kind === 'entry') {
@@ -1176,13 +1325,14 @@ document.addEventListener('submit', (e) => {
     if (!q) {
       const who = val('who');
       if (!who) { toast('Choisis la personne'); return; }
-      q = findByName(who) || newPerson(who, +val('ring') || 1, val('group') ? [val('group')] : []);
+      const found = await existingOrNew(who);
+      q = found.p;
+      if (!q) { q = newPerson(who, +val('ring') || 1, val('group') ? [val('group')] : []); markApart(q.id, found.apart); }
     }
     if (k === 'note') addNote(q, text, date || today());
     if (k === 'topic') q.topics.push({ id: uid(), text, done: false, created: today() });
     if (k === 'event') q.events.push({ id: uid(), date, text, done: false });
     if (f.elements.seen) setSeen(q, f.elements.seen.checked);
-    const again = e.submitter && e.submitter.value === '1';
     if (fixed) { f.reset(); delete f.elements.date.dataset.touched; }   // sinon le texte resterait après le rafraîchissement
     save();
     toast(`Enregistré pour ${q.name}`);
