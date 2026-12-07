@@ -550,9 +550,9 @@ export function createCloud(container, { onSelect, onClear }) {
       const now = performance.now(), dt = Math.max(8, now - lastMove.t);
       vel = { x: -(cur.x - lastMove.x) / cam.k * 16 / dt, y: -(cur.y - lastMove.y) / cam.k * 16 / dt };
       lastMove = { x: cur.x, y: cur.y, t: now };
-    } else if (pointers.size === 2 && pinch) {
+    } else if (pointers.size === 2 && pinch && !touchPinch) {
       const [a, b] = [...pointers.values()];
-      goal.k = clamp(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, .25, 3);
+      zoomAt(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2);
       moved += 10;
     }
   });
@@ -572,9 +572,45 @@ export function createCloud(container, { onSelect, onClear }) {
   canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { par.tx = 0; par.ty = 0; } });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    goal.k = clamp(goal.k * Math.exp(-e.deltaY * .0015), .25, 3);
-    lastInput = performance.now(); wake();
+    zoomAt(goal.k * Math.exp(-e.deltaY * .0015), e.clientX, e.clientY);
   }, { passive: false });
+
+  // zoom en gardant fixe le point sous les doigts (ou sous la souris)
+  function zoomAt(k, cx, cy) {
+    k = clamp(k, .25, 3);
+    const rect = canvas.getBoundingClientRect();
+    const ox = cx - rect.left - W / 2, oy = (cy - rect.top - H / 2 - H * .04 - cam.oy) / Math.cos(cam.rx);
+    goal.x += ox / goal.k - ox / k; goal.y += oy / goal.k - oy / k;
+    goal.k = k;
+    lastInput = performance.now(); wake();
+  }
+
+  /* Pincer avec deux doigts : sur téléphone, les événements « touch » sont les plus sûrs, et on empêche
+     l'application autour (ou le navigateur) de zoomer toute la page à la place du nuage. */
+  let touchPinch = null;
+  const tDist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const tMid = (t) => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length < 2) return;
+    e.preventDefault();
+    touchPinch = { d: tDist(e.touches) || 1, k: goal.k, mid: tMid(e.touches) };
+    pointers.clear(); pinch = null; dragging = false; moved = 99; vel = { x: 0, y: 0 };
+    wake();
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    if (!touchPinch || e.touches.length < 2) return;
+    const [mx, my] = tMid(e.touches);
+    // déplacer à deux doigts fait aussi glisser la vue
+    goal.x -= (mx - touchPinch.mid[0]) / goal.k; goal.y -= (my - touchPinch.mid[1]) / goal.k / Math.cos(cam.rx);
+    touchPinch.mid = [mx, my];
+    zoomAt(touchPinch.k * tDist(e.touches) / touchPinch.d, mx, my);
+  }, { passive: false });
+  const touchEnd = (e) => { if (e.touches.length < 2) touchPinch = null; };
+  canvas.addEventListener('touchend', touchEnd);
+  canvas.addEventListener('touchcancel', touchEnd);
+  // Safari : bloque le zoom de page natif (le zoom du nuage est fait ci-dessus)
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => canvas.addEventListener(t, (e) => e.preventDefault(), { passive: false }));
 
   function hitTest(cx, cy) {
     const rect = canvas.getBoundingClientRect();

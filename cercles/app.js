@@ -17,10 +17,14 @@ const use = (n) => (window.claude && window.claude.use ? window.claude.use(n).ca
 let db = null;
 const caps = {};
 
-/* chaque personne, groupe et lien est un document ; on n'écrit que ce qui a changé */
-const saved = new Map();        // chemin -> JSON tel qu'il est en base
-let queue = Promise.resolve();
-const enqueue = (fn) => { queue = queue.then(fn).catch((e) => { toast(e && e.code === 'quota_exceeded' ? 'Base pleine : supprime des notes anciennes' : "Échec de l'enregistrement, réessaie"); }); };
+/* chaque personne, groupe et lien est un document ; on n'écrit que ce qui a changé.
+   Les écritures en attente (et les suppressions) l'emportent sur ce que la base renvoie entre-temps,
+   sinon une personne supprimée pourrait réapparaître avant que la suppression soit faite. */
+const saved = new Map();        // chemin -> JSON (clés triées) tel qu'il est en base
+const pending = new Map();      // chemin -> JSON à écrire, ou null pour supprimer
+let flushing = false;
+const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
 function docsOf(st) {
   const m = new Map();
   st.people.forEach((p) => m.set('people/' + p.id, p));
@@ -34,25 +38,59 @@ function save() {
   if (!db || loadState !== 'ready') return;
   const want = docsOf(state);
   for (const [path, data] of want) {
-    const j = JSON.stringify(data);
-    if (saved.get(path) !== j) { saved.set(path, j); enqueue(() => db.doc(path).set(JSON.parse(j))); }
+    const j = stable(data);
+    if (pending.has(path) ? pending.get(path) !== j : saved.get(path) !== j) pending.set(path, j);
   }
-  for (const path of [...saved.keys()]) {
-    if (!want.has(path) && /^(people|groups|links)\//.test(path)) { saved.delete(path); enqueue(() => db.doc(path).delete()); }
+  for (const path of new Set([...saved.keys(), ...pending.keys()])) {
+    if (!want.has(path) && /^(people|groups|links)\//.test(path) && pending.get(path) !== null) pending.set(path, null);
   }
+  flush();
 }
+async function flush() {
+  if (flushing) return;
+  flushing = true;
+  let failed = 0;
+  while (pending.size) {
+    const batch = [...pending].slice(0, 4);   // quelques documents à la fois, jamais deux écritures sur le même
+    await Promise.all(batch.map(async ([path, j]) => {
+      try {
+        if (j === null) { await db.doc(path).delete(); saved.delete(path); }
+        else { await db.doc(path).set(JSON.parse(j)); saved.set(path, j); }
+        if (pending.get(path) === j) pending.delete(path);
+      } catch (e) {
+        failed++;
+        if (pending.get(path) === j) pending.delete(path);
+        toast(e && e.code === 'quota_exceeded' ? 'Base pleine : supprime des notes anciennes' : "Échec de l'enregistrement, réessaie");
+      }
+    }));
+  }
+  flushing = false;
+  if (failed) rebuild();
+}
+// pour l'inbox, écrite en dehors de l'état
+const enqueue = (fn) => fn().catch(() => toast("Échec de l'enregistrement, réessaie"));
 const remote = { people: null, groups: null, links: null, settings: null };
 function normPerson(p, id) {
   return { name: '?', ring: 1, groups: [], birthday: '', info: '', topics: [], events: [], notes: [], lastSeen: '', created: today(), ...p, id };
 }
+function withPending(coll) {
+  const m = new Map(remote[coll]);
+  for (const [path, j] of pending) {
+    if (!path.startsWith(coll + '/')) continue;
+    const id = path.slice(coll.length + 1);
+    if (j === null) m.delete(id); else m.set(id, JSON.parse(j));
+  }
+  return m;
+}
 function rebuild() {
   if (!remote.people || !remote.groups || !remote.links || !remote.settings) return;
+  const sp = pending.get('meta/settings');
   state = {
     ...blank(),
-    people: [...remote.people].map(([id, p]) => normPerson(structuredClone(p), id)).sort((a, b) => a.id.localeCompare(b.id)),
-    groups: [...remote.groups].map(([id, g]) => ({ color: '#8f7dff', ...structuredClone(g), id })),
-    links: [...remote.links].map(([id, l]) => ({ ...structuredClone(l), id })),
-    settings: { ...blank().settings, ...structuredClone(remote.settings) },
+    people: [...withPending('people')].map(([id, p]) => normPerson(structuredClone(p), id)).sort((a, b) => a.id.localeCompare(b.id)),
+    groups: [...withPending('groups')].map(([id, g]) => ({ color: '#8f7dff', ...structuredClone(g), id })),
+    links: [...withPending('links')].map(([id, l]) => ({ ...structuredClone(l), id })),
+    settings: { ...blank().settings, ...structuredClone(sp ? JSON.parse(sp) : remote.settings) },
   };
   state.people.forEach((p) => p.notes.sort((a, b) => (b.date || '').localeCompare(a.date || '')));
   if (loadState !== 'ready') { loadState = 'ready'; start(); } else renderAll();
@@ -65,7 +103,7 @@ function subscribe(coll) {
       renderAll(); return;
     }
     for (const k of [...saved.keys()]) if (k.startsWith(coll + '/') && !m.has(k.slice(coll.length + 1))) saved.delete(k);
-    m.forEach((v, id) => saved.set(coll + '/' + id, JSON.stringify(v)));
+    m.forEach((v, id) => saved.set(coll + '/' + id, stable(v)));
     remote[coll] = m;
     rebuild();
   }, () => { if (loadState !== 'ready') { loadState = 'nodb'; renderAll(); } else toast('Connexion aux données perdue'); });
@@ -80,7 +118,7 @@ async function init() {
   ['people', 'groups', 'links', 'inbox'].forEach(subscribe);
   db.doc('meta/settings').onSnapshot((snap) => {
     const v = snap.exists ? snap.data() : {};
-    if (snap.exists) saved.set('meta/settings', JSON.stringify(v));
+    if (snap.exists) saved.set('meta/settings', stable(v));
     remote.settings = v;
     rebuild();
   }, () => {});
