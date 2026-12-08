@@ -27,12 +27,28 @@ export function computeLayout(state) {
   if (loose.length) clusters.push({ key: '_none', group: null, members: loose });
 
   const radiusOf = (n) => 46 + 30 * Math.sqrt(n);
-  const R1 = Math.max(230, clusters.reduce((s, c) => s + 2 * radiusOf(c.members.length) + 50, 0) / (2 * Math.PI));
-  const totalW = clusters.reduce((s, c) => s + radiusOf(c.members.length), 0) || 1;
+  // un cercle surtout familial devient un petit système solaire : une orbite par degré de parenté avec toi
+  for (const c of clusters) {
+    const kinM = c.members.filter((p) => Number.isFinite(p.kinDeg));
+    if (kinM.length < 2 || kinM.length < c.members.length * .5) continue;
+    const byDeg = new Map();
+    for (const p of c.members) { const d = Number.isFinite(p.kinDeg) ? Math.min(Math.max(p.kinDeg, 1), 3) : 4; if (!byDeg.has(d)) byDeg.set(d, []); byDeg.get(d).push(p); }
+    c.orbits = [];
+    let r = 0;
+    for (const d of [...byDeg.keys()].sort((x, y) => x - y)) {
+      const l = byDeg.get(d);
+      r = Math.max(r ? r + 74 : 66, (l.length * 88) / (2 * Math.PI));
+      c.orbits.push({ d, r, people: l });
+    }
+    c.size = r + 44;
+  }
+  const sizeOf = (c) => c.size || radiusOf(c.members.length);
+  const R1 = Math.max(230, clusters.reduce((s, c) => s + 2 * sizeOf(c) + 50, 0) / (2 * Math.PI));
+  const totalW = clusters.reduce((s, c) => s + sizeOf(c), 0) || 1;
   let a = -Math.PI / 2;
   for (const c of clusters) {
-    const span = (2 * Math.PI * radiusOf(c.members.length)) / totalW;
-    c.angle = a + span / 2; a += span;
+    const span = (2 * Math.PI * sizeOf(c)) / totalW;
+    c.angle = a + span / 2; c.span = span; a += span;
     c.ax = R1 * Math.cos(c.angle); c.ay = R1 * Math.sin(c.angle);
   }
   const anchor = new Map(clusters.map((c) => [c.key, c]));
@@ -62,43 +78,49 @@ export function computeLayout(state) {
   // dans chaque cercle, les membres se rangent en couronne, chaque famille d'un seul tenant
   const offs = new Map();   // id -> décalages proposés par chacun de ses cercles
   for (const c of clusters) {
-    // un cercle de famille se lit comme un arbre : une rangée par génération (les aînés en haut) ;
-    // dans chaque rangée, les plus proches de toi au milieu (parents, frères et sœurs), puis oncles, tantes, cousins ;
-    // un couple reste côte à côte
-    const kinM = c.members.filter((p) => Number.isFinite(p.kinDeg));
-    if (kinM.length >= 2 && kinM.length >= c.members.length * .5) {
-      const gens = new Map();
-      for (const p of c.members) { const k = Number.isFinite(p.kinDeg) ? p.kinGen : 99; if (!gens.has(k)) gens.set(k, []); gens.get(k).push(p); }
-      const keys = [...gens.keys()].sort((x, y) => x - y);
-      const mid = (keys.filter((k) => k !== 99).reduce((s, k) => s + k, 0) / Math.max(1, keys.filter((k) => k !== 99).length));
-      // rangées d'au plus 4 personnes : au-delà, les plus éloignés passent sur une demi-rangée juste en dessous
-      const MAXW = 5, DX = 88, SUB = 50, GAP = 96;
-      const lines = [];   // { gen, people }
-      for (const k of keys) {
-        const units = new Map();
-        for (const p of gens.get(k)) { if (!units.has(p.house)) units.set(p.house, []); units.get(p.house).push(p); }
-        const us = [...units.values()].map((u) => u.sort((x, y) => x.kinDeg - y.kinDeg || x.name.localeCompare(y.name, 'fr')))
-          .sort((x, y) => x[0].kinDeg - y[0].kinDeg || x[0].name.localeCompare(y[0].name, 'fr'));
-        const subs = [[]];
-        for (const u of us) { if (subs[subs.length - 1].flat().length + u.length > MAXW && subs[subs.length - 1].length) subs.push([]); subs[subs.length - 1].push(u); }
-        subs.forEach((su, si) => {
-          // du milieu vers les bords : le plus proche au centre, puis à gauche, à droite…
-          const line = [];
-          su.forEach((u, i) => { if (i % 2) line.unshift(...u.slice().reverse()); else line.push(...u); });
-          lines.push({ k, sub: si, line });
-        });
+    // système solaire : l'orbite intérieure (parents, frères et sœurs, enfants) commence face à toi, côté centre ;
+    // chacun des orbites suivantes se place près des proches auxquels il est lié (une tante près de sa sœur…)
+    if (c.orbits) {
+      const inC = new Set(c.members.map((p) => p.id));
+      const nb = new Map();
+      for (const l of state.links) {
+        if (!l.fam || !inC.has(l.from) || !inC.has(l.to)) continue;
+        if (!nb.has(l.from)) nb.set(l.from, []); if (!nb.has(l.to)) nb.set(l.to, []);
+        nb.get(l.from).push(l.to); nb.get(l.to).push(l.from);
       }
-      let y = 0; const ys = [];
-      lines.forEach((l, i) => { if (i) y += l.sub ? SUB : GAP; ys.push(y); });
-      const shift = y / 2;
-      const ux = Math.cos(c.angle), uy = Math.sin(c.angle);
-      const ax = c.ax + ux * Math.min(120, shift * .6), ay = c.ay + uy * Math.min(120, shift * .6);   // l'arbre s'écarte un peu du centre
-      lines.forEach(({ line, sub }, i) => line.forEach((p, j) => {
-        const x = ax + (j - (line.length - 1) / 2) * DX + (sub ? DX / 2 * (sub % 2 ? 1 : 0) : 0);
-        if (!offs.has(p.id)) offs.set(p.id, []);
-        offs.get(p.id).push([x, ay + ys[i] - shift]);
-        nodes.get(p.id).rowed = true;
-      }));
+      const angleOf = new Map();
+      const face = c.angle + Math.PI;   // direction du centre du nuage
+      c.orbits.forEach((o, oi) => {
+        const gap = Math.min(2 * Math.PI / Math.max(1, o.people.length), 90 / o.r);
+        let want;
+        if (oi === 0) {
+          const l = o.people.slice().sort((x, y) => x.kinGen - y.kinGen || String(x.house).localeCompare(String(y.house)) || x.name.localeCompare(y.name, 'fr'));
+          want = l.map((p, i) => [p, face + (i - (l.length - 1) / 2) * gap]);
+        } else {
+          want = o.people.map((p) => {
+            const rel = (nb.get(p.id) || []).filter((id) => angleOf.has(id));
+            if (!rel.length) return [p, face + Math.PI + (hash(p.id) - .5) * 2];
+            const sx = rel.reduce((s, id) => s + Math.cos(angleOf.get(id)), 0), sy = rel.reduce((s, id) => s + Math.sin(angleOf.get(id)), 0);
+            return [p, Math.atan2(sy, sx) + (hash(p.id) - .5) * .2];
+          });
+        }
+        // on écarte doucement ceux qui se marchent dessus sur l'orbite
+        want.sort((x, y) => x[1] - y[1]);
+        for (let it = 0; it < 60; it++) {
+          for (let i = 0; i < want.length && want.length > 1; i++) {
+            const A = want[i], B = want[(i + 1) % want.length];
+            let d = B[1] - A[1]; if (i === want.length - 1) d += 2 * Math.PI;
+            if (d < gap) { const push = (gap - d) / 2; A[1] -= push; B[1] += push; }
+          }
+        }
+        for (const [p, th] of want) {
+          angleOf.set(p.id, th);
+          const rr = o.r + (hash(p.id + 'r') - .5) * 16;
+          if (!offs.has(p.id)) offs.set(p.id, []);
+          offs.get(p.id).push([c.ax + Math.cos(th) * rr, c.ay + Math.sin(th) * rr]);
+          nodes.get(p.id).rowed = true;
+        }
+      });
       continue;
     }
     const units = new Map();
@@ -171,7 +193,7 @@ export function computeLayout(state) {
     for (const n of list) {
       if (n.fixed) continue;
       if (n.p.ring === 1) {
-        const k = n.rowed ? 0.14 : 0.05;   // une famille rangée par rangées garde sa place
+        const k = n.rowed ? 0.09 : 0.05;   // une famille garde son orbite
         n.x += (n.tx - n.x) * k * alpha; n.y += (n.ty - n.y) * k * alpha;
       } else if (n.parents && n.parents.length) {
         const bx = n.parents.reduce((s, id) => s + nodes.get(id).x, 0) / n.parents.length;
@@ -308,7 +330,7 @@ export function createCloud(container, { onSelect, onClear }) {
       if (n.p.ring === 1) {
         const cs = clusters.filter((c) => c.members.includes(n.p));
         z = cs.length ? cs.reduce((s, c) => s + c.z, 0) / cs.length : 0;
-        if (!n.rowed) z += (hash(id + 'j') - .5) * 50;   // un arbre de famille reste à plat, pour que ses rangées se lisent
+        z += (hash(id + 'j') - .5) * (n.rowed ? 30 : 50);
       }
       zOf.set(id, z);
       const prev = old.get(id);
@@ -506,6 +528,25 @@ export function createCloud(container, { onSelect, onClear }) {
       }
     }
     ctx.globalCompositeOperation = 'source-over';
+
+    // orbites des systèmes familiaux
+    for (const c of clusters) {
+      if (!c.orbits || !c.group) continue;
+      const dim = (focusGroup && focusGroup !== c.key) || selected;
+      const rgb = hexToRgb(c.group.color);
+      ctx.strokeStyle = rgba(rgb, (theme.dark ? .45 : .42) * (dim ? .35 : 1));
+      ctx.lineWidth = 1; ctx.setLineDash([2, 6]);
+      for (const o of c.orbits) {
+        ctx.beginPath();
+        for (let i = 0; i <= 72; i++) {
+          const th = (i / 72) * Math.PI * 2;
+          const Q = project((c.ax + Math.cos(th) * o.r) * aspect.x, (c.ay + Math.sin(th) * o.r) * aspect.y, c.z || 0);
+          if (i) ctx.lineTo(Q.sx, Q.sy); else ctx.moveTo(Q.sx, Q.sy);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
 
     // liens (les étiquettes « femme », « fils »… sont posées après les personnes, pour rester lisibles)
     const pills = [];
