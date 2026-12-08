@@ -223,6 +223,8 @@ function mergePeople(keepId, dropId, name) {
   k.ring = Math.min(k.ring, d.ring);
   k.groups = [...new Set([...k.groups, ...d.groups])];
   k.birthday = k.birthday || d.birthday;
+  if (!k.occ && d.occ) { k.occ = d.occ; if (d.occYear) k.occYear = d.occYear; }
+  k.occAt = k.occAt || d.occAt || '';
   const infos = [k.info, d.info].map((x) => (x || '').trim()).filter(Boolean);
   k.info = [...new Set(infos)].join('\n');
   const uniq = (arr, key) => { const seen = new Set(); return arr.filter((x) => { const kk = key(x); if (seen.has(kk)) return false; seen.add(kk); return true; }); };
@@ -381,7 +383,36 @@ function relativesOf(p, deduced = false) {
   });
 }
 const relationLine = (p) => relativesOf(p).map((r) => r.short).join(' · ');
+/* ---------- occupation : métier, classe, études ----------
+   Une classe (CP, 4e, Terminale…) avance toute seule à chaque rentrée. */
+const CLASSES = ['Petite section', 'Moyenne section', 'Grande section', 'CP', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e', '3e', 'Seconde', 'Première', 'Terminale'];
+const CLASS_ALIASES = { ps: 0, 'petite section': 0, ms: 1, 'moyenne section': 1, gs: 2, 'grande section': 2, cp: 3, ce1: 4, ce2: 5, cm1: 6, cm2: 7,
+  '6e': 8, '6eme': 8, sixieme: 8, '5e': 9, '5eme': 9, cinquieme: 9, '4e': 10, '4eme': 10, quatrieme: 10, '3e': 11, '3eme': 11, troisieme: 11,
+  seconde: 12, '2nde': 12, '2de': 12, premiere: 13, '1ere': 13, terminale: 14, tle: 14, term: 14 };
+const classIndex = (occ) => { const k = norm(occ || '').replace(/^en /, '').replace(/[.\s]+/g, ' ').trim(); return k in CLASS_ALIASES ? CLASS_ALIASES[k] : -1; };
+const schoolYear = (d = new Date()) => (d.getMonth() >= 8 ? d.getFullYear() : d.getFullYear() - 1);   // la rentrée, en septembre
+const OCC_COMMON = ['Étudiant·e', 'Retraité·e', 'En recherche d\'emploi', 'Congé parental', 'Crèche', 'Nounou'];
+// l'occupation d'aujourd'hui : { text, cls } ; une classe notée il y a deux ans a gagné deux niveaux
+function occNow(p) {
+  if (!p.occ) return null;
+  const i = classIndex(p.occ);
+  if (i < 0) return { text: p.occ, cls: -1 };
+  const j = i + Math.max(0, schoolYear() - (p.occYear || schoolYear()));
+  return j < CLASSES.length ? { text: CLASSES[j], cls: j } : { text: 'Après le bac', cls: CLASSES.length };
+}
+const occLine = (p) => { const o = occNow(p); return o ? `${o.text}${p.occAt ? ` (${p.occAt})` : ''}` : (p.occAt || ''); };
+function setOcc(p, occ, at) {
+  occ = (occ || '').trim();
+  const i = classIndex(occ);
+  p.occ = i >= 0 ? CLASSES[i] : occ;
+  if (i >= 0) p.occYear = schoolYear(); else delete p.occYear;
+  if (at !== undefined) p.occAt = (at || '').trim();
+}
 function subtitle(p) {
+  const base = subtitleBase(p), o = occLine(p);
+  return o ? `${base} · ${o}` : base;
+}
+function subtitleBase(p) {
   if (p.ring === 0) return 'Au centre';
   if (p.ring === 2) {
     const l = state.links.find((x) => x.to === p.id && person(x.from) && person(x.from).ring < 2);
@@ -415,7 +446,14 @@ function talkingPoints(p) {
 
   // pour un personnage principal, on remonte aussi les nouvelles de ses proches (niveau 2)
   const who = [{ q: p, prefix: '' }, ...(p.ring < 2 ? relativesOf(p).filter((r) => r.other.ring === 2) : []).map((r) => ({ q: r.other, prefix: `${r.other.name} : ` }))];
+  const month = new Date().getMonth();
   for (const { q, prefix } of who) {
+    const o = occNow(q);
+    if (o && o.cls >= 0) {
+      if (month === 8 && o.cls < CLASSES.length) out.push({ tag: 'Rentrée', c: '#3a6ea5', text: `${prefix}Comment se passe la rentrée en ${o.text} ?` });
+      if (o.cls === 14 && month >= 4 && month <= 6) out.push({ tag: 'Bac', c: '#3a6ea5', text: `${prefix}Le bac, ça se prépare comment ?` });
+      if (o.cls === 11 && month >= 4 && month <= 5) out.push({ tag: 'Brevet', c: '#3a6ea5', text: `${prefix}Le brevet approche : ça va ?` });
+    }
     for (const e of q.events) {
       const d = daysFrom(e.date);
       if (d >= 0 && d <= 30) out.push({ tag: d === 0 ? "Aujourd'hui" : 'Bientôt', c: '#3a6ea5', text: `${prefix}${e.text}`, when: rel(d) });
@@ -597,7 +635,7 @@ let peopleQuery = '';
 let selecting = null;   // mode « supprimer des personnes » : ensemble des ids cochés
 function renderPeople() {
   const q = norm(peopleQuery);
-  const match = (p) => !q || norm(p.name).includes(q) || norm(p.info || '').includes(q);
+  const match = (p) => !q || norm(p.name).includes(q) || norm(p.info || '').includes(q) || norm(occLine(p)).includes(q);
   const row = (p) => {
     const n = talkingPoints(p).filter((t) => t.tag !== 'Ses proches' && t.tag !== 'La dernière fois').length;
     const sub = [subtitle(p), p.ring !== 2 ? relationLine(p) : ''].filter(Boolean).join(' · ');
@@ -807,6 +845,20 @@ function comboOptions(kind, q) {
     const sim = q.trim() && !findByName(q) ? similarTo(q) : [];
     return sim.length ? [{ head: 'Déjà dans tes cercles ?' }, ...sim.map((x) => ({ value: x.name, label: x.name, sub: subtitle(x), c: colorOf(x) }))] : [];
   };
+  if (kind === 'occ') {
+    const used = [...new Set(state.people.map((x) => (occNow(x) && occNow(x).cls < 0 ? occNow(x).text : '')).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+    const f = (l) => l.filter((x) => !nq || norm(x).includes(nq));
+    const out = [];
+    // pour un enfant, les classes d'abord
+    const ep = editId && person(editId);
+    const kid = ep && [...state.links, ...inferredLinks()].some((l) => l.to === ep.id && ['child', 'nephew'].includes(kinOf(l.label)) || (l.to === ep.id && /^(neveu|nièce|petit)/.test(norm(l.label || ''))));
+    const secs = [['Déjà notés', f(used)], ['Autres', f(OCC_COMMON.filter((x) => !used.includes(x)))], ['Classes', f(CLASSES)]];
+    if (kid) secs.unshift(secs.pop());
+    for (const [head, l] of secs) {
+      if (l.length) out.push({ head }, ...l.map((x) => ({ value: x, label: x })));
+    }
+    return out;
+  }
   if (kind === 'merge') {
     const m = merge && person(merge.a);
     const sim = m ? similarTo(m.name, m.id) : [];
@@ -889,7 +941,7 @@ document.addEventListener('pointerdown', (e) => {
 /* ---------- modifier une personne ---------- */
 let editId = null;
 function editSheet() {
-  const p = editId ? person(editId) : { name: '', ring: 1, groups: [], birthday: '', sex: '' };
+  const p = editId ? person(editId) : { name: '', ring: 1, groups: [], birthday: '', sex: '', occ: '', occAt: '' };
   return `
     <div class="sheet-head"><div class="grow"><h1>${editId ? 'Modifier' : 'Nouvelle personne'}</h1></div>
       <button class="icon-btn" data-action="${editId ? 'back' : 'close'}" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
@@ -902,6 +954,9 @@ function editSheet() {
       <div class="field"><span class="muted small">Groupes</span>
         <div class="chips" style="margin-top:6px">${state.groups.map((g) => `<label class="chip" style="--c:${g.color}"><input type="checkbox" name="groups" value="${g.id}" ${p.groups.includes(g.id) ? 'checked' : ''} style="accent-color:${g.color}"> ${esc(g.name)}</label>`).join('')}
         <input type="text" name="newGroup" placeholder="+ nouveau groupe" style="width:160px;padding:5px 10px;border-radius:999px;font-size:14px"></div></div>
+      <label class="field"><span>Occupation <small class="muted">(métier, classe, études…)</small></span><div class="combo" data-combo="occ"><input type="text" name="occ" value="${esc(occNow(p) ? occNow(p).text : '')}" placeholder="Infirmière, CE1, étudiant en droit…" autocomplete="off"><div class="combo-list" hidden></div></div></label>
+      <label class="field"><span>Où <small class="muted">(entreprise, école, ville…)</small></span><input type="text" name="occAt" value="${esc(p.occAt || '')}" placeholder="Hôpital de Nantes, école Jean-Jaurès…"></label>
+      <p class="muted small" style="margin:-4px 2px 10px">Une classe (CP, 4e, Terminale…) passe d'elle-même au niveau suivant à chaque rentrée.</p>
       <label class="field"><span>Genre <small class="muted">(pour bien dire frère ou sœur, neveu ou nièce)</small></span><select name="sex">
         <option value="" ${!p.sex ? 'selected' : ''}>Déduit des liens</option><option value="m" ${p.sex === 'm' ? 'selected' : ''}>Homme</option><option value="f" ${p.sex === 'f' ? 'selected' : ''}>Femme</option></select></label>
       <label class="field"><span>Anniversaire (JJ/MM ou JJ/MM/AAAA)</span><input type="text" name="birthday" value="${esc(p.birthday)}" inputmode="numeric" placeholder="12/03"></label>
@@ -966,7 +1021,7 @@ function setSeen(p, on) {
 /* ---------- raconter : dictée, puis Claude range tout ---------- */
 let dict = null;     // { text, items, busy, inboxIds, error }
 let mic = null;      // { state, partial }
-const KIND = { note: ['Nouvelle', '#4c8dff'], topic: ['À aborder', '#f5a524'], event: ['Événement', '#19b8c4'], birthday: ['Anniversaire', '#ff5c8a'], seen: ['Vu(e)', '#22c38e'], info: ['À savoir', '#8f7dff'], person: ['Nouvelle personne', '#c264f2'] };
+const KIND = { note: ['Nouvelle', '#4c8dff'], topic: ['À aborder', '#f5a524'], event: ['Événement', '#19b8c4'], birthday: ['Anniversaire', '#ff5c8a'], seen: ['Vu(e)', '#22c38e'], info: ['À savoir', '#8f7dff'], job: ['Occupation', '#3a6ea5'], person: ['Nouvelle personne', '#c264f2'] };
 function dictSheet() {
   const d = dict;
   const listening = mic && mic.state === 'listening';
@@ -1004,7 +1059,7 @@ function toggleMic() {
   }
   d.start().catch((e) => { toast(e && e.code === 'not_granted' ? 'Micro refusé : tape ton texte' : 'Le micro ne démarre pas'); });
 }
-const VALID = ['note', 'topic', 'event', 'birthday', 'seen', 'info', 'person'];
+const VALID = ['note', 'topic', 'event', 'birthday', 'seen', 'info', 'job', 'person'];
 async function analyse() {
   const t = sheetEl.querySelector('#dict-text');
   if (t) dict.text = t.value;
@@ -1025,7 +1080,7 @@ ${text}
 """
 
 Transforme ce texte en changements à enregistrer. Réponds UNIQUEMENT avec un objet JSON {"changes":[...]}, chaque changement ayant :
-- "type" : "note" (une nouvelle, un fait raconté), "topic" (sujet à aborder la prochaine fois), "event" (quelque chose de daté à venir ou passé : examen, opération, voyage, naissance…), "birthday", "seen" (l'utilisateur a vu ou parlé à la personne), "info" (fait durable : métier, passion, prénom d'un enfant, allergie…), "person" (nouvelle personne sans autre information)
+- "type" : "note" (une nouvelle, un fait raconté), "topic" (sujet à aborder la prochaine fois), "event" (quelque chose de daté à venir ou passé : examen, opération, voyage, naissance…), "birthday", "seen" (l'utilisateur a vu ou parlé à la personne), "job" (métier, classe ou études : "text" = l'occupation seule, ex. "Infirmière", "CE1", "Master de droit" ; "place" = l'entreprise, l'école ou la ville si elle est dite), "info" (fait durable : passion, prénom d'un enfant, allergie…), "person" (nouvelle personne sans autre information)
 - "person" : le nom EXACT d'une personne connue quand c'est elle (corrige l'orthographe approximative de la dictée) ; sinon le prénom de la nouvelle personne, ou une description comme "Fille d'Alexandre" si le prénom n'est pas dit
 - "text" : le contenu, court, en français, à la 3e personne (pas pour "seen" ni "person")
 - "date" : "AAAA-MM-JJ" pour event (obligatoire, calcule les dates relatives comme « jeudi » ou « dans 15 jours ») et pour seen/note si une date est dite
@@ -1041,7 +1096,7 @@ Rattache chaque information à la personne qu'elle concerne : la fille d'Alexand
     dict.items = list.filter((c) => c && VALID.includes(c.type) && typeof c.person === 'string' && c.person.trim())
       .map((c) => ({ type: c.type, person: String(c.person).trim(), text: String(c.text || ''), summary: String(c.summary || ''),
         date: /^\d{4}-\d{2}-\d{2}$/.test(c.date || '') ? c.date : '', birthday: String(c.birthday || ''), ring: c.ring === 2 ? 2 : c.ring === 1 ? 1 : 0,
-        relation_of: String(c.relation_of || ''), relation: String(c.relation || ''), group: String(c.group || '') }));
+        relation_of: String(c.relation_of || ''), relation: String(c.relation || ''), group: String(c.group || ''), place: String(c.place || '') }));
   } catch (e) {
     dict.error = e && e.code === 'rate_limited' ? 'Claude est très sollicité, réessaie dans un moment.' : e && e.code === 'not_granted' ? 'Tu as refusé que la page interroge Claude.' : "Claude n'a pas pu analyser le texte. Réessaie, ou note à la main.";
   }
@@ -1065,6 +1120,7 @@ function applyChange(c) {
   if (c.type === 'event' && text) { if (c.date) p.events.push({ id: uid(), date: c.date, text, done: false }); else addNote(p, text, today()); }
   if (c.type === 'birthday' && parseBirthday(c.birthday)) p.birthday = c.birthday;
   if (c.type === 'seen') { const dt = c.date || today(); if (dt === today()) setSeen(p, true); else if (!p.lastSeen || dt > p.lastSeen) p.lastSeen = dt; }
+  if (c.type === 'job' && c.text) setOcc(p, c.text, c.place || p.occAt || '');
   if (c.type === 'info' && text) p.info = p.info ? `${p.info}\n${text}` : text;
 }
 function applySelected() {
@@ -1431,11 +1487,12 @@ document.addEventListener('submit', async (e) => {
       groups: [...f.querySelectorAll('input[name=groups]:checked')].map((i) => i.value) };
     if (val('newGroup')) data.groups.push(newGroup(val('newGroup')).id);
     if (data.birthday && !parseBirthday(data.birthday)) { toast('Anniversaire : écris par exemple 12/03 ou 12/03/1988'); return; }
-    if (editId) Object.assign(person(editId), data);
+    const occ = val('occ'), occAt = val('occAt');
+    if (editId) { const ep = person(editId); Object.assign(ep, data); if (occ !== (occNow(ep) ? occNow(ep).text : '') || occAt !== (ep.occAt || '')) setOcc(ep, occ, occAt); }
     else {
       const found = await existingOrNew(data.name);
       if (found.p) { toast(`${found.p.name} est déjà là : voici sa fiche`); sheetPerson = found.p.id; openPerson(found.p.id); return; }
-      const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; np.sex = data.sex; editId = np.id; markApart(np.id, found.apart);
+      const np = newPerson(data.name, data.ring, data.groups); np.birthday = data.birthday; np.sex = data.sex; setOcc(np, occ, occAt); editId = np.id; markApart(np.id, found.apart);
     }
     sheetPerson = editId; save(); openPerson(editId);
   }
