@@ -336,7 +336,7 @@ function inferredLinks() {
   }
   const sibs = (id) => [...ids].filter((x) => x !== id && find(x) === find(id));
   const L = { sib: ['frère', 'sœur', 'frère/sœur'], child: ['fils', 'fille', 'enfant'], inlaw: ['beau-frère', 'belle-sœur', 'beau-frère/belle-sœur'],
-    nephew: ['neveu', 'nièce', 'neveu/nièce'], pil: ['beau-père', 'belle-mère', 'beau-parent'] };
+    nephew: ['neveu', 'nièce', 'neveu/nièce'], pil: ['beau-père', 'belle-mère', 'beau-parent'], gp: ['grand-père', 'grand-mère', 'grand-parent'], cousin: ['cousin', 'cousine', 'cousin(e)'] };
   const lab = (t, id) => { const g = genderOf(person(id)); return L[t][g === 'm' ? 0 : g === 'f' ? 1 : 2]; };
   const out = [];
   const push = (from, to, label, why) => {
@@ -359,6 +359,13 @@ function inferredLinks() {
     });
     S.forEach((s) => (spouses.get(s) || []).forEach((sp) => push(p.id, sp, lab('inlaw', sp), `par ${nm(s)}`)));
     S.forEach((s) => { for (const [c, ps] of parentsOf) if (ps.has(s) && !ps.has(p.id) && c !== p.id) push(p.id, c, lab('nephew', c), `par ${nm(s)}`); });
+  }
+  // grands-parents : les parents de mes parents ; cousins : les enfants des frères et sœurs de mes parents
+  for (const p of state.people) {
+    for (const x of parentsOf.get(p.id) || []) {
+      for (const y of parentsOf.get(x) || []) push(p.id, y, lab('gp', y), `par ${nm(x)}`);
+      for (const s of sibs(x)) for (const [c, ps] of parentsOf) if (ps.has(s) && c !== p.id && !sibs(p.id).includes(c)) push(p.id, c, lab('cousin', c), `par ${nm(x)}`);
+    }
   }
   infCache = { key, links: out };
   return out;

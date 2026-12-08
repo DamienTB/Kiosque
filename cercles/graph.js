@@ -72,7 +72,7 @@ export function computeLayout(state) {
       const keys = [...gens.keys()].sort((x, y) => x - y);
       const mid = (keys.filter((k) => k !== 99).reduce((s, k) => s + k, 0) / Math.max(1, keys.filter((k) => k !== 99).length));
       // rangées d'au plus 4 personnes : au-delà, les plus éloignés passent sur une demi-rangée juste en dessous
-      const MAXW = 4, DX = 96, SUB = 50, GAP = 92;
+      const MAXW = 5, DX = 88, SUB = 50, GAP = 96;
       const lines = [];   // { gen, people }
       for (const k of keys) {
         const units = new Map();
