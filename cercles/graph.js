@@ -62,6 +62,45 @@ export function computeLayout(state) {
   // dans chaque cercle, les membres se rangent en couronne, chaque famille d'un seul tenant
   const offs = new Map();   // id -> décalages proposés par chacun de ses cercles
   for (const c of clusters) {
+    // un cercle de famille se lit comme un arbre : une rangée par génération (les aînés en haut) ;
+    // dans chaque rangée, les plus proches de toi au milieu (parents, frères et sœurs), puis oncles, tantes, cousins ;
+    // un couple reste côte à côte
+    const kinM = c.members.filter((p) => Number.isFinite(p.kinDeg));
+    if (kinM.length >= 2 && kinM.length >= c.members.length * .5) {
+      const gens = new Map();
+      for (const p of c.members) { const k = Number.isFinite(p.kinDeg) ? p.kinGen : 99; if (!gens.has(k)) gens.set(k, []); gens.get(k).push(p); }
+      const keys = [...gens.keys()].sort((x, y) => x - y);
+      const mid = (keys.filter((k) => k !== 99).reduce((s, k) => s + k, 0) / Math.max(1, keys.filter((k) => k !== 99).length));
+      // rangées d'au plus 4 personnes : au-delà, les plus éloignés passent sur une demi-rangée juste en dessous
+      const MAXW = 4, DX = 96, SUB = 50, GAP = 92;
+      const lines = [];   // { gen, people }
+      for (const k of keys) {
+        const units = new Map();
+        for (const p of gens.get(k)) { if (!units.has(p.house)) units.set(p.house, []); units.get(p.house).push(p); }
+        const us = [...units.values()].map((u) => u.sort((x, y) => x.kinDeg - y.kinDeg || x.name.localeCompare(y.name, 'fr')))
+          .sort((x, y) => x[0].kinDeg - y[0].kinDeg || x[0].name.localeCompare(y[0].name, 'fr'));
+        const subs = [[]];
+        for (const u of us) { if (subs[subs.length - 1].flat().length + u.length > MAXW && subs[subs.length - 1].length) subs.push([]); subs[subs.length - 1].push(u); }
+        subs.forEach((su, si) => {
+          // du milieu vers les bords : le plus proche au centre, puis à gauche, à droite…
+          const line = [];
+          su.forEach((u, i) => { if (i % 2) line.unshift(...u.slice().reverse()); else line.push(...u); });
+          lines.push({ k, sub: si, line });
+        });
+      }
+      let y = 0; const ys = [];
+      lines.forEach((l, i) => { if (i) y += l.sub ? SUB : GAP; ys.push(y); });
+      const shift = y / 2;
+      const ux = Math.cos(c.angle), uy = Math.sin(c.angle);
+      const ax = c.ax + ux * Math.min(120, shift * .6), ay = c.ay + uy * Math.min(120, shift * .6);   // l'arbre s'écarte un peu du centre
+      lines.forEach(({ line, sub }, i) => line.forEach((p, j) => {
+        const x = ax + (j - (line.length - 1) / 2) * DX + (sub ? DX / 2 * (sub % 2 ? 1 : 0) : 0);
+        if (!offs.has(p.id)) offs.set(p.id, []);
+        offs.get(p.id).push([x, ay + ys[i] - shift]);
+        nodes.get(p.id).rowed = true;
+      }));
+      continue;
+    }
     const units = new Map();
     for (const p of c.members) { const r = ffind(p.id); if (!units.has(r)) units.set(r, []); units.get(r).push(p); }
     const order = [...units.values()].sort((a, b) => b.length - a.length || hash(a[0].id) - hash(b[0].id)).flat();
@@ -132,7 +171,8 @@ export function computeLayout(state) {
     for (const n of list) {
       if (n.fixed) continue;
       if (n.p.ring === 1) {
-        n.x += (n.tx - n.x) * 0.05 * alpha; n.y += (n.ty - n.y) * 0.05 * alpha;
+        const k = n.rowed ? 0.14 : 0.05;   // une famille rangée par rangées garde sa place
+        n.x += (n.tx - n.x) * k * alpha; n.y += (n.ty - n.y) * k * alpha;
       } else if (n.parents && n.parents.length) {
         const bx = n.parents.reduce((s, id) => s + nodes.get(id).x, 0) / n.parents.length;
         const by = n.parents.reduce((s, id) => s + nodes.get(id).y, 0) / n.parents.length;
@@ -143,7 +183,7 @@ export function computeLayout(state) {
     }
     for (const l of state.links) {
       const A = nodes.get(l.from), B = nodes.get(l.to);
-      if (!A || !B || A.p.ring !== 1 || B.p.ring !== 1) continue;
+      if (!A || !B || A.p.ring !== 1 || B.p.ring !== 1 || (A.rowed && B.rowed)) continue;
       const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1, k = l.fam ? (d - 78) / d * 0.07 * alpha : (d - 90) / d * 0.03 * alpha;
       A.x += dx * k; A.y += dy * k; B.x -= dx * k; B.y -= dy * k;
     }
@@ -268,12 +308,12 @@ export function createCloud(container, { onSelect, onClear }) {
       if (n.p.ring === 1) {
         const cs = clusters.filter((c) => c.members.includes(n.p));
         z = cs.length ? cs.reduce((s, c) => s + c.z, 0) / cs.length : 0;
-        z += (hash(id + 'j') - .5) * 50;
+        if (!n.rowed) z += (hash(id + 'j') - .5) * 50;   // un arbre de famille reste à plat, pour que ses rangées se lisent
       }
       zOf.set(id, z);
       const prev = old.get(id);
       nodes.set(id, {
-        id, p: n.p, ring: n.p.ring, parents: n.parents || [],
+        id, p: n.p, ring: n.p.ring, parents: n.parents || [], rowed: !!n.rowed,
         tx: n.x, ty: n.y, tz: z,
         x: prev ? prev.x : n.x * 0.05, y: prev ? prev.y : n.y * 0.05, z: prev ? prev.z : 0,
         a: prev ? prev.a : 0, delay: prev ? 0 : (n.p.ring * 120 + hash(id) * 260),
@@ -301,13 +341,14 @@ export function createCloud(container, { onSelect, onClear }) {
       for (const m of ms) {
         const near = ms.filter((o) => o !== m).sort((A, B) => Math.hypot(A.tx - m.tx, A.ty - m.ty) - Math.hypot(B.tx - m.tx, B.ty - m.ty)).slice(0, 2);
         for (const o of near) {
+          if (m.rowed && o.rowed) continue;
           const k = [m.id, o.id].sort().join('|');
           if (!seen.has(k)) { seen.add(k); edges.push({ a: m.id, b: o.id, kind: 'group', rgb: c.group ? hexToRgb(c.group.color) : null }); }
         }
       }
     }
     for (const l of state.links) {
-      if (nodes.has(l.from) && nodes.has(l.to)) edges.push({ a: l.from, b: l.to, kind: 'link', label: l.label, inferred: !!l.inferred });
+      if (nodes.has(l.from) && nodes.has(l.to)) edges.push({ a: l.from, b: l.to, kind: 'link', label: l.label, inferred: !!l.inferred, lf: l.lf, lt: l.lt, icon: l.inferred ? null : l.icon });
     }
 
     focusGroup = focus;
@@ -471,6 +512,7 @@ export function createCloud(container, { onSelect, onClear }) {
     for (const e of edges) {
       const A = nodes.get(e.a), B = nodes.get(e.b), PA = P.get(e.a), PB = P.get(e.b);
       const hot = selected && (e.a === selected || e.b === selected) && e.kind !== 'me';
+      if (e.inferred && !hot) continue;   // les liens déduits n'apparaissent qu'autour de la personne choisie
       let alpha = Math.min(A.a, B.a);
       let rgb = theme.inkRgb, w = 1;
       if (e.kind === 'me') { alpha *= theme.dark ? .1 : .12; }
@@ -489,7 +531,10 @@ export function createCloud(container, { onSelect, onClear }) {
         ctx.fillStyle = rgba(rgb, .9);
         ctx.beginPath(); ctx.arc(lerp(from.sx, to.sx, u), lerp(from.sy, to.sy, u), 2.6, 0, 7); ctx.fill();
       }
-      if (e.label && (!e.inferred || hot)) pills.push({ text: e.label, x: (PA.sx + PB.sx) / 2, y: (PA.sy + PB.sy) / 2, rgb, alpha: hot ? 1 : Math.min(A.a, B.a) });
+      // un couple : des alliances (ou un cœur), dans les deux sens ; les autres liens se lisent depuis la personne choisie
+      const px = (PA.sx + PB.sx) / 2, py = (PA.sy + PB.sy) / 2, pa = hot ? 1 : Math.min(A.a, B.a);
+      if (e.icon) pills.push({ icon: e.icon, x: px, y: py, rgb, alpha: pa });
+      else if (hot && e.kind === 'link') pills.push({ text: e.a === selected ? (e.lf || e.label) : (e.lt || e.label), x: px, y: py, rgb, alpha: 1 });
     }
 
     // personnes, des plus lointaines aux plus proches
@@ -540,14 +585,20 @@ export function createCloud(container, { onSelect, onClear }) {
     for (const pl of pills) {
       if (pl.alpha < .3) continue;
       ctx.font = '700 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-      const w = ctx.measureText(pl.text).width + 12, h = 17;
+      const w = pl.icon ? 24 : ctx.measureText(pl.text).width + 12, h = 17;
       ctx.globalAlpha = pl.alpha;
       ctx.fillStyle = theme.dark ? 'rgba(20,26,48,.92)' : 'rgba(255,255,255,.95)';
       ctx.strokeStyle = rgba(pl.rgb, .9); ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(pl.x - w / 2, pl.y - h / 2, w, h, 8.5) : ctx.rect(pl.x - w / 2, pl.y - h / 2, w, h);
       ctx.fill(); ctx.stroke();
       ctx.globalAlpha = 1;
-      label(pl.text, pl.x, pl.y + .5, { size: 10.5, weight: 700, color: rgba(mix(pl.rgb, theme.inkRgb, theme.dark ? .1 : .35), 1), halo: false, alpha: pl.alpha });
+      const ink = rgba(mix(pl.rgb, theme.inkRgb, theme.dark ? .1 : .35), 1);
+      if (pl.icon === 'rings') {
+        ctx.globalAlpha = pl.alpha; ctx.strokeStyle = ink; ctx.lineWidth = 1.5;
+        for (const dx of [-2.6, 2.6]) { ctx.beginPath(); ctx.arc(pl.x + dx, pl.y + .5, 3.8, 0, 7); ctx.stroke(); }
+        ctx.globalAlpha = 1;
+      } else if (pl.icon === 'heart') label('♥', pl.x, pl.y + 1, { size: 11, weight: 700, color: ink, halo: false, alpha: pl.alpha });
+      else label(pl.text, pl.x, pl.y + .5, { size: 10.5, weight: 700, color: ink, halo: false, alpha: pl.alpha });
     }
 
     // noms des groupes, au-dessus de leur nuage

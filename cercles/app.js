@@ -275,7 +275,7 @@ const RELATIONS = [
   ['amie', 'f'], ['ami', 'm'], ['meilleure amie', 'f'], ['meilleur ami', 'm'], ['collègue', 'm'], ['cheffe', 'f'], ['chef', 'm'],
   ['colocataire', 'm'], ['voisine', 'f'], ['voisin', 'm'], ['ex', 'm'],
 ];
-const relGender = (label) => (RELATIONS.find(([l]) => l === norm(label).replace('soeur', 'sœur')) || [])[1];
+const relGender = (label) => (RELATIONS.find(([l]) => norm(l) === norm(label || '')) || [])[1];
 const vowel = (w) => /^[aeiouyhàâäéèêëîïôöûüœ]/i.test(w);
 const theRel = (label) => (vowel(label) ? `l'${label}` : relGender(label) === 'f' ? `la ${label}` : `le ${label}`);
 const hisRel = (label) => (vowel(label) || relGender(label) !== 'f' ? `son ${label}` : `sa ${label}`);
@@ -362,6 +362,54 @@ function inferredLinks() {
   }
   infCache = { key, links: out };
   return out;
+}
+/* ---------- le même lien vu de l'autre côté ----------
+   « Mathilde est la sœur de Damien » se lit, depuis Mathilde : « Damien est son frère ». */
+const TRI = { sib: ['frère', 'sœur', 'frère/sœur'], child: ['fils', 'fille', 'enfant'], parent: ['père', 'mère', 'parent'], spouse: ['mari', 'femme', 'conjoint·e'],
+  comp: ['compagnon', 'compagne', 'compagnon/compagne'], cop: ['copain', 'copine', 'copain/copine'], gp: ['grand-père', 'grand-mère', 'grand-parent'],
+  gc: ['petit-fils', 'petite-fille', 'petit-enfant'], unc: ['oncle', 'tante', 'oncle/tante'], nep: ['neveu', 'nièce', 'neveu/nièce'], cous: ['cousin', 'cousine', 'cousin(e)'],
+  inl: ['beau-frère', 'belle-sœur', 'beau-frère/belle-sœur'], pil: ['beau-père', 'belle-mère', 'beau-parent'], cil: ['gendre', 'belle-fille', 'gendre/belle-fille'],
+  friend: ['ami', 'amie', 'ami(e)'], best: ['meilleur ami', 'meilleure amie', 'meilleur(e) ami(e)'], neigh: ['voisin', 'voisine', 'voisin(e)'], coll: ['collègue', 'collègue', 'collègue'] };
+const INV = { sib: 'sib', child: 'parent', parent: 'child', spouse: 'spouse', comp: 'comp', cop: 'cop', gp: 'gc', gc: 'gp', unc: 'nep', nep: 'unc', cous: 'cous',
+  inl: 'inl', pil: 'cil', cil: 'pil', friend: 'friend', best: 'best', neigh: 'neigh', coll: 'coll' };
+const EXTRA = { époux: 'spouse', épouse: 'spouse', conjoint: 'spouse', conjointe: 'spouse' };
+const relClass = (label) => {
+  const n = norm(label || '').replace('soeur', 'sœur');
+  if (EXTRA[n]) return EXTRA[n];
+  for (const [k, t] of Object.entries(TRI)) if (t.some((x) => norm(x).replace('soeur', 'sœur') === n)) return k;
+  return null;
+};
+const gIdx = (g) => (g === 'm' ? 0 : g === 'f' ? 1 : 2);
+// « to est <label> de from » ; ce que from est pour to
+const inverseLabel = (label, fromPerson) => { const c = relClass(label); return c ? TRI[INV[c]][gIdx(genderOf(fromPerson))] : (label || 'proche'); };
+// proximité de parenté avec le centre (toi, ton/ta conjoint·e) : 1 = parents, frères et sœurs, enfants ; 2 = grands-parents, oncles, tantes, neveux, beaux-…
+const KIN_W = { sib: [1, 0], child: [1, 1], parent: [1, -1], spouse: [1, 0], comp: [1, 0], cop: [1, 0], gp: [2, -2], gc: [2, 2], unc: [2, -1], nep: [2, 1], cous: [3, 0], inl: [2, 0], pil: [2, -1], cil: [2, 1] };
+function kinship() {
+  const res = new Map();
+  const edges = new Map();
+  for (const l of [...state.links, ...inferredLinks()]) {
+    const w = KIN_W[relClass(l.label)];
+    if (!w || !person(l.from) || !person(l.to)) continue;
+    if (!edges.has(l.from)) edges.set(l.from, []); if (!edges.has(l.to)) edges.set(l.to, []);
+    edges.get(l.from).push([l.to, w[0], w[1]]); edges.get(l.to).push([l.from, w[0], -w[1]]);
+  }
+  const queue = state.people.filter((p) => p.ring === 0).map((p) => [p.id, 0, 0]);
+  queue.forEach(([id]) => res.set(id, { deg: 0, gen: 0 }));
+  while (queue.length) {
+    queue.sort((a, b) => a[1] - b[1]);
+    const [id, d, g] = queue.shift();
+    if (res.get(id).deg < d) continue;
+    for (const [o, w, dg] of edges.get(id) || []) {
+      const nd = d + w;
+      if (!res.has(o) || res.get(o).deg > nd) { res.set(o, { deg: nd, gen: g + dg }); queue.push([o, nd, g + dg]); }
+    }
+  }
+  return res;
+}
+// le foyer : un couple se tient côte à côte
+function householdOf(p) {
+  const sp = state.links.find((l) => (l.from === p.id || l.to === p.id) && ['spouse', 'comp', 'cop'].includes(relClass(l.label)));
+  return sp ? [sp.from, sp.to].sort().join('|') : p.id;
 }
 // lien de famille proche : pour garder ensemble parents, enfants et fratries
 const isFam = (l) => ['sib', 'child', 'parent', 'spouse', 'partner'].includes(kinOf(l.label));
@@ -685,8 +733,12 @@ function renderCloud() {
   document.getElementById('cloud-filters').innerHTML =
     `<button class="chip" data-action="focus" data-id="" aria-pressed="${!cloudFocus}">Tout le monde</button>` +
     groups.map((g) => `<button class="chip" style="--c:${g.color}" data-action="focus" data-id="${g.id}" aria-pressed="${cloudFocus === g.id}"><span class="dot" style="background:#fff;opacity:.9"></span>${esc(g.name)}</button>`).join('');
-  const view = { ...state, people: state.people.map((p) => ({ ...p, alert: hasNews(p) })),
-    links: [...state.links, ...inferredLinks()].map((l) => ({ ...l, fam: isFam(l) })) };
+  const kin = kinship();
+  const view = { ...state, people: state.people.map((p) => ({ ...p, alert: hasNews(p), kinDeg: kin.has(p.id) ? kin.get(p.id).deg : Infinity, kinGen: kin.has(p.id) ? kin.get(p.id).gen : 0, house: householdOf(p) })),
+    links: [...state.links, ...inferredLinks()].map((l) => {
+      const c = relClass(l.label);
+      return { ...l, fam: isFam(l), lf: l.label || 'proche', lt: inverseLabel(l.label, person(l.from)), icon: c === 'spouse' ? 'rings' : c === 'comp' || c === 'cop' ? 'heart' : null };
+    }) };
   if (cloudSel && !person(cloudSel)) { cloudSel = null; trail = []; }
   cloud.setData(view, { focus: cloudFocus, colorOf });
   if (cloudSel) cloud.select(cloudSel);
