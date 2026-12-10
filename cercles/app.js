@@ -479,10 +479,37 @@ function subtitleBase(p) {
   return p.groups.map((id) => group(id)?.name).filter(Boolean).join(' · ') || 'Niveau 1';
 }
 // pour un niveau 2, la personne de niveau 1 à qui en parler
+// un proche de niveau 2, tu ne le connais pas : tu as de ses nouvelles par la personne principale la plus proche de lui
+// (la sœur d'Eileen → Eileen ; la fille de la femme de Bruno → Bruno)
 function hubOf(p) {
   if (p.ring < 2) return p;
-  const r = relativesOf(p).find((x) => x.other.ring < 2);
-  return r ? r.other : p;
+  const seen = new Set([p.id]);
+  let front = [p];
+  while (front.length) {
+    const next = [];
+    for (const x of front) {
+      const rels = relativesOf(x, true);
+      const direct = rels.find((r) => r.other.ring === 1 && !r.link.inferred) || rels.find((r) => r.other.ring === 1) || rels.find((r) => r.other.ring === 0);
+      if (direct) return direct.other;
+      rels.forEach((r) => { if (!seen.has(r.other.id)) { seen.add(r.other.id); next.push(r.other); } });
+    }
+    front = next;
+  }
+  return p;
+}
+// ce que q est pour hub, en toutes lettres : « sa sœur », « son fils », « la fille de sa femme »
+function roleTo(hub, q) {
+  const r = relativesOf(hub, true).find((x) => x.other.id === q.id);
+  if (r) return hisRel(r.reverse ? inverseLabel(r.link.label, r.other) : (r.link.label || 'proche'));
+  for (const m of relativesOf(q, true)) {
+    const r2 = relativesOf(hub, true).find((x) => x.other.id === m.other.id);
+    if (r2) {
+      const mid = r2.reverse ? inverseLabel(r2.link.label, r2.other) : (r2.link.label || 'proche');
+      const qm = m.reverse ? (m.link.label || 'proche') : inverseLabel(m.link.label, q);
+      return `${theRel(qm)} de ${hisRel(mid)}`;
+    }
+  }
+  return 'un proche';
 }
 const colorOf = (p) => {
   const g = state.groups.find((x) => p.groups.includes(x.id));
@@ -494,38 +521,68 @@ const avatar = (p, big) => `<span class="avatar${big ? ' big' : ''}${p.ring === 
 
 /* ---------- de quoi parler ---------- */
 function talkingPoints(p) {
+  const hub = hubOf(p);
+  // un niveau 2 : tout se demande à la personne principale par qui tu as ses nouvelles
+  if (p.ring === 2 && hub !== p) {
+    const role = roleTo(hub, p);
+    const out = [{ tag: `Par ${hub.name}`, c: '#2f7d5b', text: `Pour avoir des nouvelles de ${p.name}, passe par ${hub.name} : ${p.name} est ${role}.` }];
+    const b = birthdayIn(p);
+    if (b && b.ahead <= 14) out.push({ tag: 'Anniversaire', c: '#8a3a52', text: `Anniversaire de ${p.name} ${b.ahead === 0 ? "aujourd'hui" : rel(b.ahead)}${b.age ? `, ${b.age} ans` : ''} : tu peux en parler à ${hub.name}` });
+    pointsAbout(p, '', hub).forEach((x) => out.push(x));
+    for (const t of p.topics.filter((t) => !t.done)) out.push({ tag: 'À demander', c: '#9a6a12', text: `À ${hub.name} : ${t.text}`, act: 'topic-toggle', pid: p.id, iid: t.id });
+    const last = p.notes[0];
+    if (last) out.push({ tag: 'Dernière nouvelle', c: '#5d574c', text: last.text, when: fmtDay(last.date) });
+    return out;
+  }
   const out = [];
   const b = birthdayIn(p);
   if (b && b.ahead <= 14) out.push({ tag: 'Anniversaire', c: '#8a3a52', text: b.ahead === 0 ? `C'est son anniversaire aujourd'hui${b.age ? ` (${b.age} ans)` : ''} !` : `Anniversaire ${rel(b.ahead)} (${fmtDay(b.date)})${b.age ? `, ${b.age} ans` : ''}` });
   else if (b && b.since > 0 && b.since <= 5) out.push({ tag: 'Anniversaire', c: '#8a3a52', text: `C'était son anniversaire ${rel(-b.since)}` });
-
-  // pour un personnage principal, on remonte aussi les nouvelles de ses proches (niveau 2)
-  const who = [{ q: p, prefix: '' }, ...(p.ring < 2 ? relativesOf(p).filter((r) => r.other.ring === 2) : []).map((r) => ({ q: r.other, prefix: `${r.other.name} : ` }))];
-  const month = new Date().getMonth();
-  for (const { q, prefix } of who) {
-    const o = occNow(q);
-    if (o && o.cls >= 0) {
-      if (month === 8 && o.cls < CLASSES.length) out.push({ tag: 'Rentrée', c: '#3a6ea5', text: `${prefix}Comment se passe la rentrée en ${o.text} ?` });
-      if (o.cls === 14 && month >= 4 && month <= 6) out.push({ tag: 'Bac', c: '#3a6ea5', text: `${prefix}Le bac, ça se prépare comment ?` });
-      if (o.cls === 11 && month >= 4 && month <= 5) out.push({ tag: 'Brevet', c: '#3a6ea5', text: `${prefix}Le brevet approche : ça va ?` });
-    }
-    for (const e of q.events) {
-      const d = daysFrom(e.date);
-      if (d >= 0 && d <= 30) out.push({ tag: d === 0 ? "Aujourd'hui" : 'Bientôt', c: '#3a6ea5', text: `${prefix}${e.text}`, when: rel(d) });
-      else if (d < 0 && d >= -30 && !e.done) out.push({ tag: 'Demander', c: '#b8502a', text: `Comment ça s'est passé ? ${prefix}${e.text}`, when: rel(d), act: `event-done`, pid: q.id, iid: e.id });
-    }
-  }
+  pointsAbout(p, '', null).forEach((x) => out.push(x));
   for (const t of p.topics.filter((t) => !t.done)) out.push({ tag: 'À aborder', c: '#9a6a12', text: t.text, act: 'topic-toggle', pid: p.id, iid: t.id });
-  for (const r of relativesOf(p)) {
-    if (r.other.ring < 2) continue;
-    const n = r.other.notes[0];
-    out.push({ tag: 'Ses proches', c: '#2f7d5b', text: `Comment va ${r.other.name}${r.reverse ? '' : ` (${hisRel(r.link.label || 'proche')})`} ?`, sub: n ? `${fmtDay(n.date)} : ${n.text}` : '' });
+
+  // les proches de niveau 2 dont tu as des nouvelles par cette personne : c'est à elle qu'on les demande
+  const mine = p.ring < 2 ? relatedSecondaries(p) : [];
+  for (const q of mine) {
+    const role = roleTo(p, q);
+    const prefix = `${q.name} (${role}) : `;
+    const qb = birthdayIn(q);
+    if (qb && qb.ahead <= 14) out.push({ tag: 'Anniversaire', c: '#8a3a52', text: `${prefix}anniversaire ${qb.ahead === 0 ? "aujourd'hui" : rel(qb.ahead)}${qb.age ? `, ${qb.age} ans` : ''}` });
+    pointsAbout(q, prefix, null).forEach((x) => out.push(x));
+    for (const t of q.topics.filter((t) => !t.done)) out.push({ tag: 'À aborder', c: '#9a6a12', text: prefix + t.text, act: 'topic-toggle', pid: q.id, iid: t.id });
+  }
+  for (const q of mine) {
+    const n = q.notes[0];
+    out.push({ tag: 'Ses proches', c: '#2f7d5b', text: `Comment va ${q.name} (${roleTo(p, q)}) ?`, sub: n ? `${fmtDay(n.date)} : ${n.text}` : '' });
   }
   const last = p.notes[0];
   if (last) out.push({ tag: 'La dernière fois', c: '#5d574c', text: last.text, when: fmtDay(last.date) });
   return out;
 }
-const hasNews = (p) => talkingPoints(p).some((t) => t.tag !== 'Ses proches' && t.tag !== 'La dernière fois');
+// les niveaux 2 rattachés à p : ses proches directs, et ceux qui n'ont que lui comme porte d'entrée
+function relatedSecondaries(p) {
+  const set = new Map();
+  relativesOf(p, true).filter((r) => r.other.ring === 2).forEach((r) => set.set(r.other.id, r.other));
+  state.people.filter((q) => q.ring === 2 && !set.has(q.id) && hubOf(q) === p).forEach((q) => set.set(q.id, q));
+  return [...set.values()];
+}
+// occupation scolaire et événements de q ; via : la personne à qui demander (pour un niveau 2)
+function pointsAbout(q, prefix, via) {
+  const out = [], month = new Date().getMonth(), ask = via ? `Demande à ${via.name} ` : '';
+  const o = occNow(q);
+  if (o && o.cls >= 0) {
+    if (month === 8 && o.cls < CLASSES.length) out.push({ tag: 'Rentrée', c: '#3a6ea5', text: via ? `${ask}comment se passe la rentrée de ${q.name} en ${o.text}` : `${prefix}Comment se passe la rentrée en ${o.text} ?` });
+    if (o.cls === 14 && month >= 4 && month <= 6) out.push({ tag: 'Bac', c: '#3a6ea5', text: via ? `${ask}comment ${q.name} prépare le bac` : `${prefix}Le bac, ça se prépare comment ?` });
+    if (o.cls === 11 && month >= 4 && month <= 5) out.push({ tag: 'Brevet', c: '#3a6ea5', text: via ? `${ask}si ${q.name} est prêt(e) pour le brevet` : `${prefix}Le brevet approche : ça va ?` });
+  }
+  for (const e of q.events) {
+    const d = daysFrom(e.date);
+    if (d >= 0 && d <= 30) out.push({ tag: d === 0 ? "Aujourd'hui" : 'Bientôt', c: '#3a6ea5', text: `${prefix}${e.text}`, when: rel(d) });
+    else if (d < 0 && d >= -30 && !e.done) out.push({ tag: 'Demander', c: '#b8502a', text: via ? `${ask}comment ça s'est passé : ${e.text}` : `Comment ça s'est passé ? ${prefix}${e.text}`, when: rel(d), act: 'event-done', pid: q.id, iid: e.id });
+  }
+  return out;
+}
+const hasNews = (p) => talkingPoints(p).some((t) => !['Ses proches', 'La dernière fois', 'Dernière nouvelle'].includes(t.tag) && !t.tag.startsWith('Par '));
 
 function pointsHtml(points, withWho) {
   if (!points.length) return '<p class="empty">Rien de particulier pour l\'instant. Note ce qu\'on te raconte et les prochaines fois s\'en souviendront pour toi.</p>';
@@ -558,13 +615,13 @@ function renderToday() {
   for (const p of state.people) {
     const hub = hubOf(p);
     const sub = subtitle(p);
-    const prefix = hub !== p ? `${p.name} (${sub.charAt(0).toLowerCase() + sub.slice(1)}) : ` : '';
+    const prefix = hub !== p ? `${p.name} (${roleTo(hub, p)}) : ` : '';
     const b = birthdayIn(p);
     if (b && b.ahead <= 7) agenda.push({ who: hub, tag: 'Anniversaire', c: '#8a3a52', text: `${hub !== p ? prefix : ''}anniversaire${b.age ? `, ${b.age} ans` : ''}`, when: rel(b.ahead), sort: b.ahead });
     for (const e of p.events) {
       const d = daysFrom(e.date);
       if (d >= 0 && d <= 7) agenda.push({ who: hub, tag: d === 0 ? "Aujourd'hui" : 'Bientôt', c: '#3a6ea5', text: prefix + e.text, when: rel(d), sort: d });
-      if (d < 0 && d >= -14 && !e.done) follow.push({ who: hub, tag: 'Demander', c: '#b8502a', text: `comment ça s'est passé : ${prefix}${e.text}`, when: rel(d), act: 'event-done', pid: p.id, iid: e.id, sort: -d });
+      if (d < 0 && d >= -14 && !e.done) follow.push({ who: hub, tag: 'Demander', c: '#b8502a', text: hub !== p ? `comment ça s'est passé pour ${p.name} (${roleTo(hub, p)}) : ${e.text}` : `comment ça s'est passé : ${e.text}`, when: rel(d), act: 'event-done', pid: p.id, iid: e.id, sort: -d });
     }
   }
   agenda.sort((a, b) => a.sort - b.sort);
@@ -629,11 +686,19 @@ function renderMeetResults(q) {
   const box = document.getElementById('meet-results');
   if (!box) return;
   if (!q.trim()) { box.innerHTML = ''; return; }
-  const found = state.people.filter((p) => norm(p.name).includes(norm(q)))
-    .sort((a, b) => (norm(b.name).startsWith(norm(q)) - norm(a.name).startsWith(norm(q))) || a.ring - b.ring).slice(0, 4);
-  box.innerHTML = found.map((p) => `
+  const hits = state.people.filter((p) => norm(p.name).includes(norm(q)))
+    .sort((a, b) => (norm(b.name).startsWith(norm(q)) - norm(a.name).startsWith(norm(q))) || a.ring - b.ring);
+  // on ne va pas voir un proche de niveau 2 : on va voir la personne par qui on a ses nouvelles
+  const found = [], via = new Map();
+  for (const p of hits) {
+    const h = hubOf(p);
+    if (h !== p) { if (!via.has(h.id)) via.set(h.id, []); via.get(h.id).push(p); }
+    if (!found.includes(h)) found.push(h);
+  }
+  box.innerHTML = found.slice(0, 4).map((p) => `
     <div class="card" style="margin-top:10px">
       <div class="row" style="margin-bottom:6px">${avatar(p)}<div class="grow"><span class="who" data-action="open" data-id="${p.id}" style="font-weight:700">${esc(p.name)}</span><div class="muted small">${esc(subtitle(p))}</div></div></div>
+      ${via.has(p.id) ? `<p class="muted small" style="margin:0 0 6px">${via.get(p.id).map((x) => `${esc(x.name)} est ${esc(roleTo(p, x))}`).join(', ')} : c'est par ${esc(p.name)} que tu as de ses nouvelles.</p>` : ''}
       ${pointsHtml(talkingPoints(p))}
     </div>`).join('') || '<p class="empty">Personne de ce nom. <a href="#" data-action="capture">L\'ajouter ?</a></p>';
 }
@@ -810,11 +875,12 @@ function personSheet() {
       <button class="icon-btn" data-action="edit" data-id="${p.id}" aria-label="Modifier"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>
       <button class="icon-btn" data-action="close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    ${p.ring > 0 ? `<label class="seen-toggle"><input type="checkbox" data-action="seen" data-id="${p.id}" ${p.lastSeen === today() ? 'checked' : ''}><span>Je l'ai vu(e) aujourd'hui</span></label>` : ''}
+    ${p.ring === 2 && hubOf(p) !== p ? `<div class="via-hub">Pour avoir de ses nouvelles, passe par <a href="#" class="rel-name" data-action="open" data-id="${hubOf(p).id}" style="--c:${colorOf(hubOf(p))}">${esc(hubOf(p).name)}</a> : ${esc(p.name)} est ${esc(roleTo(hubOf(p), p))}. Ses événements et sujets s'affichent aussi sur la fiche ${esc(de(hubOf(p).name))}.</div>` : ''}
+    ${p.ring === 1 || (p.ring === 2 && hubOf(p) === p) ? `<label class="seen-toggle"><input type="checkbox" data-action="seen" data-id="${p.id}" ${p.lastSeen === today() ? 'checked' : ''}><span>Je l'ai vu(e) aujourd'hui</span></label>` : ''}
     <div class="rank"><span class="muted small">Rang</span><div class="seg">${[[0, 'Au centre'], [1, 'Niveau 1'], [2, 'Niveau 2']].map(([r, l]) => `<button type="button" data-action="rank" data-id="${p.id}" data-item="${r}" aria-pressed="${p.ring === r}">${l}</button>`).join('')}</div></div>
 
-    <h3>De quoi parler</h3>
-    <div class="card">${pointsHtml(talkingPoints(p))}</div>
+    <h3>${p.ring === 2 && hubOf(p) !== p ? `À demander à ${esc(hubOf(p).name)}` : 'De quoi parler'}</h3>
+    <div class="card">${pointsHtml(talkingPoints(p).filter((t) => !t.tag.startsWith('Par ')))}</div>
 
     <h3>Ajouter</h3>
     <div class="card">${entryForm(p)}</div>

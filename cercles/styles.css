@@ -382,3 +382,4 @@ form[data-form=entry] .seg { margin: 4px 0 2px; }
 .person-row.fam-cont::before { top: -2px; }
 .person-row.kid { padding-left: 18px; }
 .items li.inferred .rel-line { opacity: .85; }
+.via-hub { margin: 10px 0 4px; padding: 10px 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); font-size: 14px; line-height: 1.45; color: var(--ink-2); }
