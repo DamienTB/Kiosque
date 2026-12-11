@@ -268,7 +268,7 @@ function birthdayIn(p) {
 // un lien {from, to, label} se lit : « to est le/la <label> de from »
 // liens proposés dans la liste (on peut toujours en écrire un autre) ; f = nom féminin (la / sa)
 const RELATIONS = [
-  ['femme', 'f'], ['mari', 'm'], ['compagne', 'f'], ['compagnon', 'm'], ['copine', 'f'], ['copain', 'm'], ['conjoint·e', 'm'],
+  ['femme', 'f'], ['mari', 'm'], ['compagne', 'f'], ['compagnon', 'm'], ['copine', 'f'], ['copain', 'm'], ['conjoint·e', 'm'], ['conjointe', 'f'], ['conjoint', 'm'], ['épouse', 'f'], ['époux', 'm'],
   ['fille', 'f'], ['fils', 'm'], ['enfant', 'm'], ['mère', 'f'], ['père', 'm'], ['sœur', 'f'], ['frère', 'm'],
   ['belle-sœur', 'f'], ['beau-frère', 'm'], ['belle-mère', 'f'], ['beau-père', 'm'], ['grand-mère', 'f'], ['grand-père', 'm'],
   ['petite-fille', 'f'], ['petit-fils', 'm'], ['tante', 'f'], ['oncle', 'm'], ['cousine', 'f'], ['cousin', 'm'], ['nièce', 'f'], ['neveu', 'm'],
@@ -852,7 +852,7 @@ function renderFocusCard() {
 /* ---------- fiche d'une personne ---------- */
 let sheetPerson = null;
 function openPerson(id) {
-  if (sheetPerson !== id) relSwap = false;
+  if (sheetPerson !== id) { relSwap = false; relEdit = null; }
   sheetPerson = id;
   openSheet(personSheet);
 }
@@ -862,6 +862,20 @@ function relSentenceHtml(r, p, act = 'open') {
   const who = (q) => (q.id === p.id ? `<b>${esc(q.name)}</b>` : `<a href="#" class="rel-name" data-action="${act}" data-id="${q.id}" style="--c:${colorOf(q)}">${esc(q.name)}</a>`);
   const subject = r.reverse ? p : r.other, of = r.reverse ? r.other : p;
   return `<div class="rel-line"><span class="rel-dot" style="--c:${colorOf(r.other)}"></span><span>${who(subject)} est ${esc(theRel(label))} ${vowel(of.name) ? 'd\'' : 'de '}${who(of)}</span></div>`;
+}
+// modifier un lien noté : son libellé, et son sens (« A est la femme de B » ↔ « B est la femme de A »)
+let relEdit = null;   // { id, flip }
+function relEditHtml(l) {
+  const a = person(l.from), b = person(l.to);
+  if (!a || !b) return '';
+  const [subj, of] = relEdit.flip ? [a, b] : [b, a];   // « subj est <label> de of »
+  return `<li class="rel-edit"><form data-form="link-edit" data-id="${l.id}" class="rel-form" style="width:100%">
+    <b>${esc(subj.name)}</b> est
+    <div class="combo" data-combo="rel"><input type="text" name="label" value="${esc(l.label || '')}" placeholder="lien (femme, fils…)" autocomplete="off" required><div class="combo-list" hidden></div></div>
+    de <b>${esc(of.name)}</b>
+    <div class="row" style="margin-top:6px;width:100%"><button type="button" class="btn small ghost" data-action="link-flip" title="Inverser le sens">⇄ Inverser</button><span class="grow"></span>
+      <button type="button" class="btn small ghost" data-action="link-edit-cancel">Annuler</button><button class="btn small primary">Enregistrer</button></div>
+  </form></li>`;
 }
 let relSwap = false;  // false : « [X] est … de <fiche> » ; true : « <fiche> est … de [X] »
 function personSheet() {
@@ -901,8 +915,8 @@ function personSheet() {
 
     <h3>Relations</h3>
     <div class="card">
-      ${rels.length ? `<ul class="items">${rels.map((r) => `<li class="${r.link.inferred ? 'inferred' : ''}">${avatar(r.other)}<div class="grow">${relSentenceHtml(r, p)}${r.link.inferred ? `<div class="muted small">Déduit (${esc(r.link.why)})</div>` : ''}</div>
-        ${r.link.inferred ? (r.link.label.includes('/') ? '' : `<button class="btn small ghost" data-action="link-keep" data-id="${r.link.id}" title="Enregistrer ce lien">Garder</button>`) : `<button class="x-btn" data-action="link-del" data-id="${r.link.id}" aria-label="Retirer ce lien">×</button>`}</li>`).join('')}</ul>` : '<p class="empty" style="margin-top:0">Aucune relation notée.</p>'}
+      ${rels.length ? `<ul class="items">${rels.map((r) => (relEdit && relEdit.id === r.link.id ? relEditHtml(r.link) : `<li class="${r.link.inferred ? 'inferred' : ''}">${avatar(r.other)}<div class="grow">${relSentenceHtml(r, p)}${r.link.inferred ? `<div class="muted small">Déduit (${esc(r.link.why)})</div>` : ''}</div>
+        ${r.link.inferred ? (r.link.label.includes('/') ? '' : `<button class="btn small ghost" data-action="link-keep" data-id="${r.link.id}" title="Enregistrer ce lien">Garder</button>`) : `<button class="icon-btn small" data-action="link-edit" data-id="${r.link.id}" aria-label="Modifier ce lien"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button><button class="x-btn" data-action="link-del" data-id="${r.link.id}" aria-label="Retirer ce lien">×</button>`}</li>`)).join('')}</ul>` : '<p class="empty" style="margin-top:0">Aucune relation notée.</p>'}
       <form data-form="relative" class="rel-form">
         ${relSwap ? `<b>${esc(p.name)}</b> est` : `<div class="combo" data-combo="person"><input type="text" name="name" placeholder="Choisir ou écrire un prénom" autocomplete="off"><div class="combo-list" hidden></div></div> est`}
         <div class="combo" data-combo="rel"><input type="text" name="label" placeholder="lien (femme, fils…)" autocomplete="off"><div class="combo-list" hidden></div></div>
@@ -1503,6 +1517,15 @@ const actions = {
     state.links.push({ id: uid(), from: l.from, to: l.to, label: l.label });
     save(); toast('Lien enregistré');
   },
+  'link-edit': (id) => { relEdit = { id, flip: false }; refreshSheet(); const i = sheetEl.querySelector('form[data-form=link-edit] input[name=label]'); if (i) { i.focus(); i.select(); } },
+  'link-flip': () => {
+    if (!relEdit) return;
+    const i = sheetEl.querySelector('form[data-form=link-edit] input[name=label]');
+    const v = i ? i.value : '';
+    relEdit.flip = !relEdit.flip; refreshSheet();
+    const j = sheetEl.querySelector('form[data-form=link-edit] input[name=label]'); if (j) j.value = v;
+  },
+  'link-edit-cancel': () => { relEdit = null; refreshSheet(); },
   'link-del': (id) => { state.links = state.links.filter((l) => l.id !== id); save(); },
   'delete-person': async (id) => {
     if (await deletePeople([id])) { sheetRender = null; sheetEl.hidden = true; backdrop.hidden = true; }
@@ -1590,6 +1613,16 @@ document.addEventListener('submit', async (e) => {
     mergePeople(k.id, d.id, val('name'));
     merge = null; openPerson(k.id); save();
     toast(`${dn} fusionné(e) dans ${k.name}`);
+    return;
+  }
+  if (kind === 'link-edit') {
+    const l = state.links.find((x) => x.id === f.dataset.id);
+    const label = val('label').toLowerCase().replace(/^(le |la |l'|son |sa )/, '');
+    if (!l || !label) { toast('Choisis ou écris le lien'); return; }
+    l.label = label;
+    if (relEdit && relEdit.flip) [l.from, l.to] = [l.to, l.from];
+    relEdit = null; save();
+    toast(`${person(l.to).name} est ${theRel(label)} ${de(person(l.from).name)}`);
     return;
   }
   if (kind === 'relative') {
